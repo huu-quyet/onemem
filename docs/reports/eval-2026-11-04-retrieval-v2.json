@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "tag": "retrieval-v2-all",
+  "generated_at": "2026-11-04T14:47:00Z",
+  "commit": "d70c16610dd407d531e43392a8436bb073f0b470",
+  "worktree_dirty": true,
+  "go_version": "go1.27.1",
+  "os": "windows",
+  "arch": "amd64",
+  "machine": {
+    "cpu": "13th Gen Intel(R) Core(TM) i7-13620H",
+    "cores": 16,
+    "ram_bytes": 34048831488,
+    "os_version": "Microsoft Windows 11 Home Single Language 10.0.26300"
+  },
+  "backend": "sqlite",
+  "profile": "sqlite",
+  "isolation": "one SQLite database file per evaluated instance, deleted after the pass",
+  "policy_version": "a85d9edf83eb",
+  "retrieval_top_k": 10,
+  "recall_budget_tokens": 4000,
+  "retrieval_source": "fused: fact + journal (embedding provider none)",
+  "judge": "none",
+  "seed": 42,
+  "repeats": 1,
+  "datasets": [
+    {
+      "name": "knowledge-update",
+      "path": "test\\eval\\data\\knowledge-update.jsonl",
+      "format": "jsonl",
+      "instances": 50
+    }
+  ],
+  "limitations": [
+    "M4 is the mean of three sequential /v1/recall calls per instance; a single call can fall below the host timer resolution.",
+    "Event timestamps are rebased into the six hours before the run because P0 rejects events more than 24h from server time; dataset-relative order is preserved, absolute dates are not.",
+    "M3 compares injected context tokens with the full conversation text; the hand-written sets are shorter than the recall budget, so their ratio is not comparable with long conversations.",
+    "Facts are projected only from note events, so a fact-only retrieval build scores the empty-retrieval floor on turn-only datasets; retrieval_source records which path the measured run actually used."
+  ],
+  "metrics": {
+    "runs": 1,
+    "instances": 50,
+    "m1_recall_at_10": {
+      "mean": 1,
+      "stddev": 0,
+      "min": 1,
+      "max": 1,
+      "spread_percentage_points": 0
+    },
+    "m3_token_ratio": {
+      "mean": 2.868882733148661,
+      "stddev": 0,
+      "min": 2.868882733148661,
+      "max": 2.868882733148661,
+      "spread_percentage_points": 0
+    },
+    "m4_latency_ms": {
+      "mean": 3.65,
+      "stddev": 0,
+      "p50": 2.322,
+      "p95": 3.65,
+      "max": 3.65,
+      "samples": 50
+    },
+    "judge_metrics": {
+      "judge": "none",
+      "m2_qa_accuracy": "not measured: no model-backed judge is configured (judge=none)",
+      "m5_update_abstention": "not measured: no model-backed judge is configured (judge=none)",
+      "m6_memoryagentbench": "not measured: no model-backed judge is configured (judge=none)",
+      "note": "M2/M5/M6 require a Judge implementation; P0 records only judge-free diagnostics."
+    },
+    "diagnostics": {
+      "empty_result_rate": 0,
+      "knowledge_update_samples": 50,
+      "knowledge_update_top1_contains_answer": 0.32
+    }
+  },
+  "per_dataset": {
+    "knowledge-update": {
+      "runs": 1,
+      "instances": 50,
+      "m1_recall_at_10": {
+        "mean": 1,
+        "stddev": 0,
+        "min": 1,
+        "max": 1,
+        "spread_percentage_points": 0
+      },
+      "m3_token_ratio": {
+        "mean": 2.868882733148661,
+        "stddev": 0,
+        "min": 2.868882733148661,
+        "max": 2.868882733148661,
+        "spread_percentage_points": 0
+      },
+      "m4_latency_ms": {
+        "mean": 3.65,
+        "stddev": 0,
+        "p50": 2.322,
+        "p95": 3.65,
+        "max": 3.65,
+        "samples": 50
+      },
+      "judge_metrics": {
+        "judge": "none",
+        "m2_qa_accuracy": "not measured: no model-backed judge is configured (judge=none)",
+        "m5_update_abstention": "not measured: no model-backed judge is configured (judge=none)",
+        "m6_memoryagentbench": "not measured: no model-backed judge is configured (judge=none)",
+        "note": "M2/M5/M6 require a Judge implementation; P0 records only judge-free diagnostics."
+      },
+      "diagnostics": {
+        "empty_result_rate": 0,
+        "knowledge_update_samples": 50,
+        "knowledge_update_top1_contains_answer": 0.32
+      }
+    }
+  },
+  "runs": [
+    {
+      "run": 1,
+      "m1_recall_at_10": 1,
+      "m1_instances": 50,
+      "m1_full_recall_rate": 1,
+      "m3_token_ratio": 2.868882733148661,
+      "m3_full_tokens_per_turn": 7.22,
+      "m3_injected_tokens_per_turn": 20.713333333333335,
+      "m4_p50_ms": 2.322,
+      "m4_p95_ms": 3.65,
+      "m4_mean_ms": 2.40542,
+      "ingest_ms": 5339,
+      "source_kinds": {
+        "event": 272,
+        "fact": 136
+      }
+    }
+  ],
+  "duration_seconds": 7.2081306
+}

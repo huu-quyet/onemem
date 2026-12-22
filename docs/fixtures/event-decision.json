@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "event_id": "0190f3a2-0001-7c4e-9b21-000000000008",
+  "tenant_id": "00000000-0000-0000-0000-000000000001",
+  "user_id": "0190f3a2-7c4e-7b21-9d3a-5f6e7a8b9c02",
+  "agent_id": "claude-code",
+  "session_id": "0190f3a2-1000-7c4e-9b21-000000000001",
+  "branch_id": "00000000-0000-0000-0000-000000000000",
+  "seq": 7,
+  "ts": "2026-11-03T10:00:40.000Z",
+  "kind": "decision",
+  "content": "Settled on PostgreSQL 16 + pgvector for the Standard profile; SQLite is a full dev profile from P0.",
+  "decision": {
+    "status": "accepted",
+    "rationale": "Postgres has RLS, FTS, vectors and advisory locks; SQLite is needed for CI and desktop.",
+    "alternatives": [
+      "Postgres only in P0, SQLite in P1",
+      "SQLite journal-only in P0"
+    ],
+    "scope": "storage"
+  },
+  "provenance": {
+    "adapter": "onemem/cli",
+    "adapter_version": "1.0.0"
+  }
+}

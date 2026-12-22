@@ -1,34 +1,62 @@
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
-# Binaries for programs and plugins
+# Build output
+/bin/
+/dist/
 *.exe
-*.exe~
 *.dll
 *.so
 *.dylib
+/onemem
+/onemem.exe
 
-# Test binary, built with `go test -c`
+# Go
 *.test
-
-# Code coverage profiles and other test artifacts
-*.out
+*.prof
+coverage.out
 coverage.html
-coverage.txt
-coverage.xml
-*.coverprofile
 profile.cov
 
-# Dependency directories (remove the comment below to include it)
-# vendor/
+# Local runtime data: spool, export, compose volumes
+*.db
+/.onemem/
+/spool/
+/exports/
+/data/
+/pgdata/
 
-# Go workspace file
-go.work
-go.work.sum
-
-# env file
+# Secrets and local overrides
 .env
+.env.*
+!.env.example
+*.local
+secrets/
+*.pem
+*.key
 
-# Editor/IDE
-# .idea/
-# .vscode/
+# AgentKit local tool state
+.agentkit/.lock
+.agentkit/acl-diagnostics/
+.agentkit/script-audit.json
+
+# Logs and temp files
+*.log
+/tmp/
+/.tmp/
+
+# Internal working docs: plans, reports, journals, readiness notes.
+# The published docs tree is docs/; planned work stays local.
+/plans/
+
+# Editors and OS
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+
+# Tool caches
+.cache/
+.gocache/
+
+.agentkit/
+.claude/
+docs

@@ -1,0 +1,12 @@
+# Index content is LF. These files are checked out with LF on every platform so
+# gofmt, SQL migrations (hashed), shell scripts and generated JSON are identical
+# regardless of a contributor's core.autocrlf.
+* text=auto
+*.go   text eol=lf
+*.sql  text eol=lf
+*.json text eol=lf
+*.sh   text eol=lf
+*.yaml text eol=lf
+*.yml  text eol=lf
+Makefile text eol=lf
+*.ps1  text eol=crlf

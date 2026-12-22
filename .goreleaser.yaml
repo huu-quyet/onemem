@@ -1,0 +1,58 @@
+# GoReleaser configuration. A tag push (v*) runs .github/workflows/release.yml,
+# which gates on the full test suite on PostgreSQL and the restore drill before this file is used.
+version: 2
+
+project_name: onemem
+
+before:
+  hooks:
+    - go mod verify
+
+builds:
+  - id: onemem
+    main: ./cmd/onemem
+    binary: onemem
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/huu-quyet/onemem/internal/platform/version.Version={{ .Version }}
+      - -X github.com/huu-quyet/onemem/internal/platform/version.Commit={{ .ShortCommit }}
+      - -X github.com/huu-quyet/onemem/internal/platform/version.BuildDate={{ .Date }}
+
+archives:
+  - id: onemem
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "onemem_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+      - docs/openapi.yaml
+      - docs/changelog.md
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude:
+      - "^test:"
+      - "^ci:"
+      - '^chore\(deps\)'
+
+release:
+  github:
+    owner: huu-quyet
+    name: onemem
+  # A bare 0.0.1 is the committed milestone; a suffix would mark a prerelease.
+  prerelease: auto

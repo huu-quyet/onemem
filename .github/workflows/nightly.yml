@@ -1,0 +1,172 @@
+name: nightly
+
+# Race detection, the §11 performance ceilings, the security smoke test
+# and the fuzz targets are too slow for every push. The evaluation
+# harness is deliberately not scheduled here: it needs a model-backed judge and
+# a dataset download, so it stays a local, recorded exercise.
+on:
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  race:
+    name: race detector
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: onemem_test
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d onemem_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      ONEMEM_TEST_PG_DSN: postgres://postgres:test@localhost:55433/onemem_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: go test -race
+        run: go test -race -timeout 30m ./...
+
+  perf:
+    name: perf ceilings
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: onemem_test
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d onemem_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      ONEMEM_TEST_PG_DSN: postgres://postgres:test@localhost:55433/onemem_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: TestPerfRecall (CI-failing ceilings)
+        run: go test -run TestPerfRecall -v -timeout 20m ./test/e2e/
+      - name: retrieval benchmarks
+        run: go test -run NoTestMatchesThisName -bench . -benchmem -timeout 20m ./test/e2e/
+      - name: upload pprof profiles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-profiles
+          path: |
+            *.prof
+            test/e2e/*.prof
+          if-no-files-found: ignore
+
+  security:
+    name: security smoke
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: onemem_test
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d onemem_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      ONEMEM_TEST_PG_DSN: postgres://postgres:test@localhost:55433/onemem_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: TestSecuritySmoke
+        run: go test -run TestSecuritySmoke -v -timeout 10m ./test/e2e/
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+
+  conformance:
+    name: openapi drift
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: onemem_test
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d onemem_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      ONEMEM_TEST_PG_DSN: postgres://postgres:test@localhost:55433/onemem_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: conformance suite
+        run: go test -count=1 -timeout 30m ./test/conformance/
+
+  fuzz:
+    name: fuzz targets (60s each)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: onemem_test
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d onemem_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      ONEMEM_TEST_PG_DSN: postgres://postgres:test@localhost:55433/onemem_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: FuzzParse
+        run: go test -run '^$' -fuzz '^FuzzParse$' -fuzztime 60s ./internal/domain/event/
+      - name: FuzzMemoryBlock
+        run: go test -run '^$' -fuzz '^FuzzMemoryBlock$' -fuzztime 60s ./test/e2e/
+      - name: FuzzIngestEventsBody
+        run: go test -run '^$' -fuzz '^FuzzIngestEventsBody$' -fuzztime 60s ./test/e2e/
+      - name: FuzzRecallRendering
+        run: go test -run '^$' -fuzz '^FuzzRecallRendering$' -fuzztime 60s ./test/e2e/

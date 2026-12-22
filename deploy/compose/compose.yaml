@@ -1,0 +1,65 @@
+services:
+  postgres:
+    # Pinned: retrieval relies on pgvector >= 0.8 iterative index scans, and an
+    # unpinned tag can change the extension under a running deployment.
+    image: pgvector/pgvector:0.8.7-pg16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-onemem}
+      POSTGRES_USER: ${POSTGRES_USER:-onemem}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      ONEMEM_SERVE_PASSWORD: ${ONEMEM_SERVE_PASSWORD:?set ONEMEM_SERVE_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-onemem} -d ${POSTGRES_DB:-onemem}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init-roles.sh:/docker-entrypoint-initdb.d/init-roles.sh:ro
+    restart: unless-stopped
+
+  # One-shot schema migration. serve never migrates on its own (avoids races
+  # between replicas), so the hub starts only after this job succeeds. The DSN
+  # travels in the environment, not in argv, so the password does not show up in
+  # `docker inspect` command lines. URL-encode special characters in the
+  # password when building POSTGRES_PASSWORD.
+  migrate:
+    image: ghcr.io/huu-quyet/onemem:0.0.1
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ONEMEM_DB_URL: postgres://${POSTGRES_USER:-onemem}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-onemem}?sslmode=disable
+    command: ["migrate"]
+    restart: "no"
+
+  onemem:
+    image: ghcr.io/huu-quyet/onemem:0.0.1
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ONEMEM_AUTH_MODE: ${ONEMEM_AUTH_MODE:-federated}
+      ONEMEM_DB_URL: postgres://onemem_serve:${ONEMEM_SERVE_PASSWORD}@postgres:5432/${POSTGRES_DB:-onemem}?sslmode=disable
+      ONEMEM_LISTEN_ADDR: 0.0.0.0:8080
+      ONEMEM_LOG_FORMAT: json
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - onemem-data:/var/lib/onemem
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  onemem-data:

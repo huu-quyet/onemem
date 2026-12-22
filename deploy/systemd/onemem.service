@@ -1,0 +1,35 @@
+[Unit]
+Description=OneMem memory server
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=onemem
+Group=onemem
+EnvironmentFile=/etc/onemem/onemem.env
+ExecStartPre=/usr/local/bin/onemem migrate
+ExecStart=/usr/local/bin/onemem serve
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+StateDirectory=onemem
+ConfigurationDirectory=onemem
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

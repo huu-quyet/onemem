@@ -1,0 +1,107 @@
+name: release
+
+# A tag push publishes. The gate jobs must all pass first: the full
+# test and lint gate on PostgreSQL, and the restore drill.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  gate-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: onemem_test
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d onemem_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      ONEMEM_TEST_PG_DSN: postgres://postgres:test@localhost:55433/onemem_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go build ./...
+      - run: go test ./...
+      - name: schema copies match docs
+        run: go run ./tools/syncschema -check
+      - name: tag matches internal/platform/version default
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          have=$(sed -n 's/.*Version *= *"\(.*\)".*/\1/p' internal/platform/version/version.go)
+          test "$want" = "$have" || { echo "tag $want != version.go $have" >&2; exit 1; }
+
+  gate-restore-drill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_PASSWORD: onemem
+          POSTGRES_DB: onemem
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: install client tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq jq postgresql-client
+      - name: build onemem
+        run: go build -o onemem ./cmd/onemem
+      - name: migrate a database to restore
+        env:
+          ONEMEM_AUTH_MODE: hub_managed
+          ONEMEM_DB_URL: postgres://postgres:onemem@127.0.0.1:5433/onemem?sslmode=disable
+        run: ./onemem migrate
+      - name: restore drill
+        env:
+          ONEMEM_DRILL_PG_DSN: postgres://postgres:onemem@127.0.0.1:5433/onemem?sslmode=disable
+          ONEMEM_BIN: ${{ github.workspace }}/onemem
+        run: scripts/restore-drill.sh
+
+  publish:
+    needs: [gate-unit, gate-restore-drill]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

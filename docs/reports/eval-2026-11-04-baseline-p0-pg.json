@@ -1,0 +1,259 @@
+{
+  "label_note": "Mislabelled: despite the baseline-p0-pg tag this run was measured on post-P0 fused code (commit 365b162, retrieval_source fused: fact + journal), not on the P0 lexical path. No PostgreSQL run of the P0 lexical path exists. The file keeps its name so existing links stay valid.",
+  "schema_version": 1,
+  "tag": "baseline-p0-pg",
+  "generated_at": "2026-11-04T15:06:30Z",
+  "commit": "365b1627b42a5ad674bfbf8863fec84d903108ea",
+  "worktree_dirty": true,
+  "worktree_changes": [
+    "M docs/reports/eval-2026-11-04-baseline-p0.json",
+    "M docs/reports/eval-2026-11-04-baseline-p0.md"
+  ],
+  "go_version": "go1.27.1",
+  "os": "windows",
+  "arch": "amd64",
+  "machine": {
+    "cpu": "13th Gen Intel(R) Core(TM) i7-13620H",
+    "cores": 16,
+    "ram_bytes": 34048831488,
+    "os_version": "Microsoft Windows 11 Home Single Language 10.0.26300"
+  },
+  "backend": "pg",
+  "profile": "pg",
+  "isolation": "one PostgreSQL database per evaluated instance, created before the pass and dropped after it",
+  "dsn": "postgres://postgres:redacted@127.0.0.1:5433/memhub?sslmode=disable",
+  "policy_version": "a85d9edf83eb",
+  "retrieval_top_k": 10,
+  "recall_budget_tokens": 4000,
+  "retrieval_source": "fused: fact + journal (embedding provider none)",
+  "judge": "none",
+  "seed": 42,
+  "repeats": 3,
+  "datasets": [
+    {
+      "name": "knowledge-update",
+      "path": "test\\eval\\data\\knowledge-update.jsonl",
+      "format": "jsonl",
+      "instances": 50
+    },
+    {
+      "name": "abstention",
+      "path": "test\\eval\\data\\abstention.jsonl",
+      "format": "jsonl",
+      "instances": 50
+    },
+    {
+      "name": "skill-procedure",
+      "path": "test\\eval\\data\\skill-procedure.jsonl",
+      "format": "jsonl",
+      "instances": 50
+    }
+  ],
+  "limitations": [
+    "M4 is the mean of three sequential /v1/recall calls per instance; a single call can fall below the host timer resolution.",
+    "Event timestamps are rebased into the six hours before the run because P0 rejects events more than 24h from server time; dataset-relative order is preserved, absolute dates are not.",
+    "M3 compares injected context tokens with the full conversation text; the hand-written sets are shorter than the recall budget, so their ratio is not comparable with long conversations.",
+    "Facts are projected only from note events, so a fact-only retrieval build scores the empty-retrieval floor on turn-only datasets; retrieval_source records which path the measured run actually used."
+  ],
+  "metrics": {
+    "runs": 3,
+    "instances": 150,
+    "m1_recall_at_10": {
+      "mean": 1,
+      "stddev": 0,
+      "min": 1,
+      "max": 1,
+      "spread_percentage_points": 0
+    },
+    "m3_token_ratio": {
+      "mean": 2.535770509008221,
+      "stddev": 0,
+      "min": 2.535770509008221,
+      "max": 2.535770509008221,
+      "spread_percentage_points": 0
+    },
+    "m4_latency_ms": {
+      "mean": 13.624333333333334,
+      "stddev": 0.41842840885070587,
+      "p50": 10.957666666666666,
+      "p95": 13.624333333333334,
+      "max": 14.064,
+      "samples": 150
+    },
+    "judge_metrics": {
+      "judge": "none",
+      "m2_qa_accuracy": "not measured: no model-backed judge is configured (judge=none)",
+      "m5_update_abstention": "not measured: no model-backed judge is configured (judge=none)",
+      "m6_memoryagentbench": "not measured: no model-backed judge is configured (judge=none)",
+      "note": "M2/M5/M6 require a Judge implementation; P0 records only judge-free diagnostics."
+    },
+    "diagnostics": {
+      "abstention_empty_result_rate": 0.08,
+      "abstention_samples": 50,
+      "empty_result_rate": 0.02666666666666667,
+      "knowledge_update_samples": 50,
+      "knowledge_update_top1_contains_answer": 0.02
+    }
+  },
+  "per_dataset": {
+    "abstention": {
+      "runs": 3,
+      "instances": 50,
+      "m3_token_ratio": {
+        "mean": 2.3464566929133857,
+        "stddev": 0,
+        "min": 2.3464566929133857,
+        "max": 2.3464566929133857,
+        "spread_percentage_points": 0
+      },
+      "m4_latency_ms": {
+        "mean": 13.077666666666667,
+        "stddev": 1.0776369209215753,
+        "p50": 10.727333333333334,
+        "p95": 13.077666666666667,
+        "max": 13.755,
+        "samples": 50
+      },
+      "judge_metrics": {
+        "judge": "none",
+        "m2_qa_accuracy": "not measured: no model-backed judge is configured (judge=none)",
+        "m5_update_abstention": "not measured: no model-backed judge is configured (judge=none)",
+        "m6_memoryagentbench": "not measured: no model-backed judge is configured (judge=none)",
+        "note": "M2/M5/M6 require a Judge implementation; P0 records only judge-free diagnostics."
+      },
+      "diagnostics": {
+        "abstention_empty_result_rate": 0.08,
+        "abstention_samples": 50,
+        "empty_result_rate": 0.08
+      }
+    },
+    "knowledge-update": {
+      "runs": 3,
+      "instances": 50,
+      "m1_recall_at_10": {
+        "mean": 1,
+        "stddev": 0,
+        "min": 1,
+        "max": 1,
+        "spread_percentage_points": 0
+      },
+      "m3_token_ratio": {
+        "mean": 2.868882733148661,
+        "stddev": 0,
+        "min": 2.868882733148661,
+        "max": 2.868882733148661,
+        "spread_percentage_points": 0
+      },
+      "m4_latency_ms": {
+        "mean": 14.136666666666665,
+        "stddev": 0.2407183693309121,
+        "p50": 11.291333333333332,
+        "p95": 14.136666666666665,
+        "max": 14.398,
+        "samples": 50
+      },
+      "judge_metrics": {
+        "judge": "none",
+        "m2_qa_accuracy": "not measured: no model-backed judge is configured (judge=none)",
+        "m5_update_abstention": "not measured: no model-backed judge is configured (judge=none)",
+        "m6_memoryagentbench": "not measured: no model-backed judge is configured (judge=none)",
+        "note": "M2/M5/M6 require a Judge implementation; P0 records only judge-free diagnostics."
+      },
+      "diagnostics": {
+        "empty_result_rate": 0,
+        "knowledge_update_samples": 50,
+        "knowledge_update_top1_contains_answer": 0.02
+      }
+    },
+    "skill-procedure": {
+      "runs": 3,
+      "instances": 50,
+      "m1_recall_at_10": {
+        "mean": 1,
+        "stddev": 0,
+        "min": 1,
+        "max": 1,
+        "spread_percentage_points": 0
+      },
+      "m3_token_ratio": {
+        "mean": 2.3248575186321787,
+        "stddev": 0,
+        "min": 2.3248575186321787,
+        "max": 2.3248575186321787,
+        "spread_percentage_points": 0
+      },
+      "m4_latency_ms": {
+        "mean": 12.845999999999998,
+        "stddev": 0.5067869374796474,
+        "p50": 10.899000000000001,
+        "p95": 12.845999999999998,
+        "max": 13.425,
+        "samples": 50
+      },
+      "judge_metrics": {
+        "judge": "none",
+        "m2_qa_accuracy": "not measured: no model-backed judge is configured (judge=none)",
+        "m5_update_abstention": "not measured: no model-backed judge is configured (judge=none)",
+        "m6_memoryagentbench": "not measured: no model-backed judge is configured (judge=none)",
+        "note": "M2/M5/M6 require a Judge implementation; P0 records only judge-free diagnostics."
+      },
+      "diagnostics": {
+        "empty_result_rate": 0
+      }
+    }
+  },
+  "runs": [
+    {
+      "run": 1,
+      "m1_recall_at_10": 1,
+      "m1_instances": 100,
+      "m1_full_recall_rate": 1,
+      "m3_token_ratio": 2.535770509008221,
+      "m3_full_tokens_per_turn": 8.167142857142856,
+      "m3_injected_tokens_per_turn": 20.71,
+      "m4_p50_ms": 11.123,
+      "m4_p95_ms": 14.064,
+      "m4_mean_ms": 11.503173333333338,
+      "ingest_ms": 181682,
+      "source_kinds": {
+        "event": 604,
+        "fact": 302
+      }
+    },
+    {
+      "run": 2,
+      "m1_recall_at_10": 1,
+      "m1_instances": 100,
+      "m1_full_recall_rate": 1,
+      "m3_token_ratio": 2.535770509008221,
+      "m3_full_tokens_per_turn": 8.167142857142856,
+      "m3_injected_tokens_per_turn": 20.71,
+      "m4_p50_ms": 10.891,
+      "m4_p95_ms": 13.231,
+      "m4_mean_ms": 11.191266666666667,
+      "ingest_ms": 233948,
+      "source_kinds": {
+        "event": 604,
+        "fact": 302
+      }
+    },
+    {
+      "run": 3,
+      "m1_recall_at_10": 1,
+      "m1_instances": 100,
+      "m1_full_recall_rate": 1,
+      "m3_token_ratio": 2.535770509008221,
+      "m3_full_tokens_per_turn": 8.167142857142856,
+      "m3_injected_tokens_per_turn": 20.71,
+      "m4_p50_ms": 10.859,
+      "m4_p95_ms": 13.578,
+      "m4_mean_ms": 11.24785333333333,
+      "ingest_ms": 310692,
+      "source_kinds": {
+        "event": 604,
+        "fact": 302
+      }
+    }
+  ],
+  "duration_seconds": 728.2195762
+}
