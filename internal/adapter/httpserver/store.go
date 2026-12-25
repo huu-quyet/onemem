@@ -20,13 +20,15 @@ type Store interface {
 	memory.EpisodeStore
 	export.Store
 	scimDirectory
-	DelegatedUser(ctx context.Context, tenantID, serviceID, ref string) (string, error)
+	DelegatedUser(ctx context.Context, tenantID, serviceID, ref string, create bool) (string, error)
 
 	Ping(ctx context.Context) error
 	SchemaVersion(ctx context.Context) (int, error)
 	SearchSessions(ctx context.Context, s domain.Scope, q domain.SessionQuery) ([]domain.Session, error)
 	SessionEvents(ctx context.Context, s domain.Scope, q domain.TimelineQuery) ([]event.Event, error)
 	SessionRuns(ctx context.Context, s domain.Scope, q domain.TimelineQuery) ([]domain.RunSummary, error)
+	ListMemories(ctx context.Context, s domain.Scope, q domain.MemoryQuery) ([]domain.MemoryRecord, error)
+	MemoryOverview(ctx context.Context, s domain.Scope) (domain.MemoryOverview, error)
 	WalkFacts(ctx context.Context, s domain.Scope, q domain.WalkQuery) ([]domain.LinkedFact, error)
 	Forget(ctx context.Context, s domain.Scope, sel domain.ForgetSelector, dryRun bool) (domain.ForgetResult, error)
 	RecallTraces(ctx context.Context, s domain.Scope, q domain.RecallTraceQuery) ([]domain.RecallTrace, error)

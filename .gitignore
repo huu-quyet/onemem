@@ -8,6 +8,12 @@
 /onemem
 /onemem.exe
 
+# The built web interface; make build-ui writes it
+/internal/adapter/webui/dist/
+node_modules/
+/web/test-results/
+/web/playwright-report/
+
 # Go
 *.test
 *.prof

@@ -649,7 +649,30 @@ calls no model.
 - Only facts with a subject and an object connect names. Extraction from conversation stores both. The answer shows links between facts, not between decisions or lessons.
 - At most 50 facts are followed at each step. For a name that hundreds of facts share, the most certain and newest are used.
 
-### 5.1.3 `GET /v1/recalls` and `POST /v1/feedback`
+### 5.1.3 `GET /v1/memories` and `GET /v1/overview`
+
+`GET /v1/memories` pages through what is stored, newest first. It does not rank: use
+recall to find what matters for a question. Both need `memory.read`.
+
+| Parameter | Meaning |
+|---|---|
+| `kind` | `fact` (default), `decision`, `lesson` or `candidate` |
+| `status` | `current` or `past` for facts; the stored status for decisions and candidates; every status by default |
+| `q` | text that the statement contains |
+| `session_id`, `turn_id` | only what was written from the events of this session, or of this turn of it |
+| `ids` | at most 200 ids separated by commas |
+| `limit`, `cursor` | 50 rows by default, 200 at most; `cursor` is the `next_cursor` of the page before |
+
+```json
+{"memories": [{"id": "0190...", "kind": "fact", "status": "current", "content": "Atlas is owned by Lan.",
+  "confidence": 0.9, "event_ids": ["0190..."], "created_at": "2026-12-01T08:00:00Z"}],
+ "next_cursor": "...", "request_id": "..."}
+```
+
+`GET /v1/overview` counts the facts in force, the candidates that wait, accepted decisions,
+lessons and recalls, and lists the agents with their sessions, events and last activity.
+
+### 5.1.4 `GET /v1/recalls` and `POST /v1/feedback`
 
 Every recall leaves a trace: which items were returned, from which sources, the
 cache layer, the policy version and the latency. The question and the content

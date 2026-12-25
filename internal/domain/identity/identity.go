@@ -20,6 +20,8 @@ var ErrConflict = errors.New("identity conflict")
 var (
 	// ErrNotService means the caller is not an enabled service principal.
 	ErrNotService = errors.New("identity is not a service principal")
+	// ErrUnknownUser means no user has this name, and none was to be created.
+	ErrUnknownUser = errors.New("no such user")
 	// ErrDisabled means the user exists and may not be used.
 	ErrDisabled = errors.New("identity is disabled")
 )

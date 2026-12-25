@@ -1,9 +1,14 @@
-.PHONY: build test-localmodel test lint vet sync-schema check-schema eval bench docker-build compose-check ci
+.PHONY: build build-ui test-localmodel test lint vet sync-schema check-schema eval bench docker-build compose-check ci
 
 IMAGE ?= onemem:dev
 
 build:
 	go build ./...
+
+# The server with the web interface in it. Needs Node 22.12 or later and pnpm.
+build-ui:
+	cd web && pnpm install --frozen-lockfile && pnpm build
+	go build -tags ui -o bin/ ./cmd/onemem
 
 # Needs ONEMEM_TEST_PG_DSN: a superuser DSN of a PostgreSQL server with pgvector.
 # Tests clone their own databases there; without it the database tests skip.

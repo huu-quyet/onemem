@@ -68,6 +68,10 @@ print(memory.recall("when do we deploy").items[0].content)
 
 **TypeScript and Go.** See [sdk/typescript](sdk/typescript/README.md) and [the SDK guide](docs/sdk.md).
 
+## See what is stored
+
+Open `http://127.0.0.1:8080/ui/` to follow an agent from a session to its turns, events, recalls and the facts written from them. The interface only reads. Releases and the Docker image include it; in a clone, `make build-ui` builds it with Node and pnpm.
+
 ## Guides
 
 | I want to | Read |

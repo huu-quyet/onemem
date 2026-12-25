@@ -99,7 +99,7 @@ func TestEmbeddedTokenServesTheUsersOfAnApplication(t *testing.T) {
 		if p.UserID != first {
 			t.Fatalf("service = %s, then %s", first, p.UserID)
 		}
-		if user, err := st.DelegatedUser(ctx, p.TenantID, p.UserID, "application-user"); err != nil || user == p.UserID {
+		if user, err := st.DelegatedUser(ctx, p.TenantID, p.UserID, "application-user", true); err != nil || user == p.UserID {
 			t.Fatalf("user = %q, %v", user, err)
 		}
 	}

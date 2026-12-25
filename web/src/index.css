@@ -1,0 +1,46 @@
+@import 'tailwindcss';
+
+:root {
+  --paper: #f4f2ec;
+  --card: #fffefa;
+  --ink: #0b0f14;
+  --muted: #55606d;
+  --line: #d9d5c9;
+  --hover: #ebe8de;
+  --signal: #c9f14f;
+  --danger: #a4260f;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0b0f14;
+    --card: #131920;
+    --ink: #f4f2ec;
+    --muted: #a3aebb;
+    --line: #2a333d;
+    --hover: #1c242d;
+    --danger: #ff9b85;
+  }
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-card: var(--card);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-hover: var(--hover);
+  --color-signal: var(--signal);
+  --color-on-signal: #0b0f14;
+  --color-danger: var(--danger);
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}

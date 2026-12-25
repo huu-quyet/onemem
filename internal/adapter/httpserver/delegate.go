@@ -50,8 +50,10 @@ func (s *Server) delegate(r *http.Request, p auth.Principal) (auth.Principal, er
 	if err != nil {
 		return p, &auth.Error{Code: "invalid_request", Status: http.StatusBadRequest, Message: groupsHeader + ": " + err.Error()}
 	}
-	userID, err := s.store.DelegatedUser(r.Context(), p.TenantID, p.UserID, values[0])
+	userID, err := s.store.DelegatedUser(r.Context(), p.TenantID, p.UserID, values[0], !fromUI(r.Context()))
 	switch {
+	case errors.Is(err, identity.ErrUnknownUser):
+		return p, &auth.Error{Code: "unknown_user", Status: http.StatusForbidden, Message: "nothing is stored for this user"}
 	case errors.Is(err, identity.ErrNotService):
 		return p, &auth.Error{Code: "insufficient_scope", Status: http.StatusForbidden, Message: "only a service principal may act for a user"}
 	case errors.Is(err, identity.ErrNotFound):
