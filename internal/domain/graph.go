@@ -6,9 +6,12 @@ import (
 	"unicode"
 )
 
-// Bounds of one walk through the facts. A name that hundreds of facts share is cut
-// at every step, so the cost depends on these numbers and not on the memory's size.
+// Bounds of one walk through the facts. They limit what is followed and returned. A name
+// that very many facts share still costs the reading of those facts.
 const (
+	// MaxWalkAbout is the length of the question in characters. Each of its words is
+	// looked for in every name.
+	MaxWalkAbout     = 500
 	MaxWalkDepth     = 3
 	MaxWalkLimit     = 50
 	WalkFactsPerStep = 50

@@ -12,7 +12,7 @@ import (
 
 // exploreIn is the explore tool's arguments.
 type exploreIn struct {
-	About string `json:"about" jsonschema:"the people, projects or things to start from, by name"`
+	About string `json:"about" jsonschema:"the people, projects or things to start from, by name; at most 500 characters"`
 	Depth int    `json:"depth,omitempty" jsonschema:"how many facts away to look, 1 to 3, default 2"`
 	Limit int    `json:"limit,omitempty" jsonschema:"maximum number of facts, default 20, at most 50"`
 }

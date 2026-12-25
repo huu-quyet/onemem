@@ -1995,7 +1995,7 @@ components:
       additionalProperties: false
       required: [about]
       properties:
-        about: {type: string, minLength: 1, description: "Names of the people, projects or things to start from."}
+        about: {type: string, minLength: 1, maxLength: 500, description: "Names of the people, projects or things to start from."}
         depth: {type: integer, minimum: 1, maximum: 3, default: 2, description: "How many facts away to look."}
         limit: {type: integer, minimum: 1, maximum: 50, default: 20}
         min_confidence: {type: number, minimum: 0, maximum: 1}
