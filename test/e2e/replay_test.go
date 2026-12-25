@@ -26,7 +26,7 @@ func TestReplayFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	a, err := auth.Embedded(ctx, st, "local", "local")
 	if err != nil {
 		t.Fatalf("auth: %v", err)

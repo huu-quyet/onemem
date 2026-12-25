@@ -38,7 +38,9 @@ type Config struct {
 	JWTIssuer   string
 	JWTAudience string
 	JWKSURL     string
-	JITEnabled  bool
+	// JWTGroupsClaim names the claim that lists the user's groups. Empty reads none.
+	JWTGroupsClaim string
+	JITEnabled     bool
 	// JITTenantRegex is the allowlist pattern for a tenant external id that may
 	// be provisioned on first login. Empty allows every well-formed claim.
 	JITTenantRegex   string
@@ -56,15 +58,10 @@ type Config struct {
 	EncryptionKey     string
 
 	CacheDriver string
-	RedisURL    string
 	CacheDir    string
-
-	LogLevel  string
-	LogFormat string
 
 	MaxBodyBytes   int64
 	ExtractEnabled bool
-	PIIRedaction   string
 
 	RateLimitEnabled   bool
 	RateLimitIPRPS     float64
@@ -76,13 +73,15 @@ type Config struct {
 	// OTLPEndpoint is an OTLP/HTTP traces endpoint; empty keeps tracing off.
 	MetricsAddr string
 	// TrustedProxies lists proxy CIDRs whose X-Forwarded-For is believed;
-	// empty trusts none (docs/security.md).
+	// empty trusts none.
 	TrustedProxies string
 	OTLPEndpoint   string
 
 	ShutdownTimeout time.Duration
-	AllowInsecure   bool
-	Version         string
+	// RecallTraceRetention is how long recall traces are kept; zero keeps none.
+	RecallTraceRetention time.Duration
+	AllowInsecure        bool
+	Version              string
 }
 
 // Overrides carries flag values; empty fields fall back to env.
@@ -105,6 +104,7 @@ func Load(ov Overrides) (Config, error) {
 		JWTIssuer:         os.Getenv("ONEMEM_JWT_ISSUER"),
 		JWTAudience:       env("ONEMEM_JWT_AUDIENCE", "onemem"),
 		JWKSURL:           os.Getenv("ONEMEM_JWKS_URL"),
+		JWTGroupsClaim:    os.Getenv("ONEMEM_JWT_GROUPS_CLAIM"),
 		JITTenantRegex:    os.Getenv("ONEMEM_JIT_TENANT_REGEX"),
 		ScimToken:         os.Getenv("ONEMEM_SCIM_TOKEN"),
 		ScimTenant:        os.Getenv("ONEMEM_SCIM_TENANT"),
@@ -113,17 +113,15 @@ func Load(ov Overrides) (Config, error) {
 		EncryptionKey:     os.Getenv("ONEMEM_ENCRYPTION_KEY"),
 		JITEnabled:        p.boolEnv("ONEMEM_JIT_PROVISIONING", true),
 		CacheDriver:       env("ONEMEM_CACHE_DRIVER", "auto"),
-		RedisURL:          os.Getenv("ONEMEM_REDIS_URL"),
 		CacheDir:          env("ONEMEM_CACHE_DIR", ""),
-		LogLevel:          env("ONEMEM_LOG_LEVEL", "info"),
-		LogFormat:         env("ONEMEM_LOG_FORMAT", "json"),
 		MaxBodyBytes:      p.int64Env("ONEMEM_MAX_BODY_BYTES", 8<<20),
 		ExtractEnabled:    p.boolEnv("ONEMEM_EXTRACT_ENABLED", true),
-		PIIRedaction:      env("ONEMEM_PII_REDACTION", "off"),
 		MetricsAddr:       os.Getenv("ONEMEM_METRICS_ADDR"),
 		TrustedProxies:    os.Getenv("ONEMEM_TRUSTED_PROXIES"),
 		OTLPEndpoint:      os.Getenv("ONEMEM_OTLP_ENDPOINT"),
 		ShutdownTimeout:   15 * time.Second,
+
+		RecallTraceRetention: 30 * 24 * time.Hour,
 
 		RateLimitEnabled:   p.boolEnv("ONEMEM_RATE_LIMIT_ENABLED", true),
 		RateLimitIPRPS:     p.floatEnv("ONEMEM_RATE_LIMIT_IP_RPS", 50),
@@ -136,12 +134,28 @@ func Load(ov Overrides) (Config, error) {
 		return Config{}, err
 	}
 
+	// Earlier drafts documented these. Starting anyway would let an operator
+	// believe the hub redacts text or shares a cache.
+	if v := os.Getenv("ONEMEM_PII_REDACTION"); v != "" && v != "off" {
+		return Config{}, fmt.Errorf("ONEMEM_PII_REDACTION is not supported: redact in the client, before text is sent")
+	}
+	if os.Getenv("ONEMEM_REDIS_URL") != "" {
+		return Config{}, fmt.Errorf("ONEMEM_REDIS_URL is not supported: there is no Redis cache driver")
+	}
+
 	if d := os.Getenv("ONEMEM_SHUTDOWN_TIMEOUT"); d != "" {
 		parsed, err := time.ParseDuration(d)
 		if err != nil {
 			return Config{}, fmt.Errorf("ONEMEM_SHUTDOWN_TIMEOUT: %w", err)
 		}
 		c.ShutdownTimeout = parsed
+	}
+	if d := os.Getenv("ONEMEM_RECALL_TRACE_RETENTION"); d != "" {
+		parsed, err := time.ParseDuration(d)
+		if err != nil || parsed < 0 {
+			return Config{}, fmt.Errorf("ONEMEM_RECALL_TRACE_RETENTION: %q is not a duration such as 720h, or 0", d)
+		}
+		c.RecallTraceRetention = parsed
 	}
 	if c.AllowInsecure = os.Getenv("ONEMEM_ALLOW_INSECURE_EMBEDDED") == "1"; c.AllowInsecure {
 		c.AllowInsecure = true
@@ -223,7 +237,7 @@ func (c *Config) validate() error {
 	switch c.CacheDriver {
 	case "auto", "bbolt", "lru", "none":
 	case "redis":
-		return fmt.Errorf("redis cache driver is not supported in P0 (use bbolt, lru or none)")
+		return fmt.Errorf("redis cache driver is not supported (use bbolt, lru or none)")
 	default:
 		return fmt.Errorf("ONEMEM_CACHE_DRIVER %q is not supported", c.CacheDriver)
 	}

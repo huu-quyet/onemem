@@ -34,7 +34,7 @@ archives:
     files:
       - LICENSE
       - README.md
-      - docs/openapi.yaml
+      - api/openapi.yaml
       - docs/changelog.md
 
 checksum:

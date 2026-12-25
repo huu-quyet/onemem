@@ -22,26 +22,28 @@ type Store interface {
 	ClaimJobs(ctx context.Context, owner, kind string, limit int, lease time.Duration) ([]domain.JobClaim, error)
 	Job(ctx context.Context, s domain.Scope, jobID string) (domain.Job, error)
 	EventsBySession(ctx context.Context, s domain.Scope, sessionID string) ([]event.Event, error)
-	ListFacts(ctx context.Context, s domain.Scope) ([]domain.FactHit, error)
+	KnownFacts(ctx context.Context, s domain.Scope, limit int) ([]domain.FactHit, error)
 	InsertCandidate(ctx context.Context, s domain.Scope, in domain.CandidateInput) (bool, error)
 	Candidates(ctx context.Context, s domain.Scope, status string, limit int) ([]domain.Candidate, error)
 	AcceptCandidate(ctx context.Context, s domain.Scope, id string, in domain.FactInput) (domain.ConsolidationResult, error)
-	FinishJob(ctx context.Context, s domain.Scope, jobID, status string, stats map[string]any, jobErr string) error
-	RetryJob(ctx context.Context, s domain.Scope, jobID string, notBefore time.Time, stats map[string]any, jobErr string) error
+	FinishJob(ctx context.Context, s domain.Scope, jobID, owner, status string, stats map[string]any, jobErr string) error
+	RetryJob(ctx context.Context, s domain.Scope, jobID, owner string, notBefore time.Time, stats map[string]any, jobErr string) error
 	DecayFacts(ctx context.Context, s domain.Scope, d domain.FactDecay, limit int) (int, error)
 	TakeBudget(ctx context.Context, s domain.Scope, capability string, day time.Time, tokens, budget int64) (bool, error)
 	Epochs(ctx context.Context, s domain.Scope) (cold, hot int64, err error)
 }
 
 // ResultCache reuses one extraction result while the user's hot epoch is
-// unchanged. Fetch runs fn on a miss and reports whether the payload was reused.
+// unchanged.
 type ResultCache interface {
-	Fetch(ctx context.Context, key string, epochHot int64, fn func(context.Context) ([]byte, error)) (payload []byte, hit bool, err error)
+	Get(ctx context.Context, key string, epochHot int64) ([]byte, bool)
+	Put(ctx context.Context, key string, epochHot int64, payload []byte)
 }
 
 // Config is the worker's dials.
 type Config struct {
-	// Owner is the lease owner recorded on every claim. Empty uses "serve".
+	// Owner is the lease owner recorded on every claim. Two processes need two
+	// names: the lease decides whose outcome is kept. Empty makes one up.
 	Owner string
 	// Kind is the job kind to claim. Empty uses "extract".
 	Kind string
@@ -53,6 +55,9 @@ type Config struct {
 	Interval time.Duration
 	// Rules decide auto-accept.
 	Rules Rules
+	// Settings looks up what the policy of a job's tenant and project decides.
+	// Nil runs every job with the worker's extractor and Rules.
+	Settings func(ctx context.Context, scope domain.Scope) Settings
 	// Cache is C4. Nil disables result reuse.
 	Cache ResultCache
 	// Logger receives warnings. Nil uses slog.Default().
@@ -76,6 +81,20 @@ type Config struct {
 	DecayStep time.Duration
 }
 
+// Settings is what one policy decides about extraction.
+type Settings struct {
+	Extractor *extract.Extractor
+	Rules     Rules
+	// Disabled finishes the job without reading the window.
+	Disabled bool
+	// Version identifies the policy. It is part of the cache key, because the
+	// thresholds and the budget change what is extracted.
+	Version string
+}
+
+// DegradedDisabled marks a job skipped because the policy turned extraction off.
+const DegradedDisabled = "extract_disabled"
+
 // Defaults for the retry and decay dials.
 const (
 	DefaultRetryBase     = 30 * time.Second
@@ -97,7 +116,7 @@ type Worker struct {
 // New builds a worker. ex may be heuristic-only.
 func New(st Store, ex *extract.Extractor, cfg Config) *Worker {
 	if cfg.Owner == "" {
-		cfg.Owner = "serve"
+		cfg.Owner = "worker-" + event.NewUUIDv7()
 	}
 	if cfg.Kind == "" {
 		cfg.Kind = "extract"
@@ -136,8 +155,24 @@ func New(st Store, ex *extract.Extractor, cfg Config) *Worker {
 	return &Worker{st: st, ex: ex, cfg: cfg, log: logger}
 }
 
-// Rules returns the rules the worker applies.
-func (w *Worker) Rules() Rules { return w.cfg.Rules }
+// projectOf is the project a session belongs to, or "" when it has none or
+// moved between projects.
+func projectOf(events []event.Event) string {
+	keys := make([]string, 0, len(events))
+	for i := range events {
+		if key := domain.EventScopeKey(&events[i]); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	return domain.ResolveScopeKey(keys)
+}
+
+func (w *Worker) settings(ctx context.Context, scope domain.Scope) Settings {
+	if w.cfg.Settings == nil {
+		return Settings{Extractor: w.ex, Rules: w.cfg.Rules}
+	}
+	return w.cfg.Settings(ctx, scope)
+}
 
 // Run polls until ctx is cancelled. A failing step is logged, not fatal: one bad
 // window must not stop the rest.
@@ -205,6 +240,9 @@ func (w *Worker) processClaim(ctx context.Context, claim domain.JobClaim) error 
 	}
 	stats, err := w.Extract(ctx, scope, job)
 	tracing.SetAttributes(span, tracing.Int(tracing.KeyItems, stats.Candidates), tracing.Int(tracing.KeyEvents, stats.Turns))
+	if err == nil {
+		err = modelOutage(stats.Degraded)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			// Shutdown, not a job fault: the lease expires and the next claim
@@ -241,6 +279,12 @@ func (w *Worker) Extract(ctx context.Context, scope domain.Scope, job domain.Job
 	if len(turns) == 0 {
 		return stats, nil
 	}
+	scope.ScopeKey = projectOf(events)
+	set := w.settings(ctx, scope)
+	if set.Disabled {
+		stats.Degraded = []string{DegradedDisabled}
+		return stats, nil
+	}
 	stats.Turns = len(turns)
 
 	// Every window of the job is extracted, not only the last one: a job widened
@@ -257,11 +301,11 @@ func (w *Worker) Extract(ctx context.Context, scope domain.Scope, job domain.Job
 	}
 	keys := make(map[string]struct{})
 	for _, window := range windows {
-		if err := w.extractWindow(ctx, scope, window, known, keys, &stats); err != nil {
+		if err := w.extractWindow(ctx, scope, set, window, known, keys, &stats); err != nil {
 			return stats, err
 		}
 	}
-	accepted, held, rejected, err := w.applyRules(ctx, scope, keys)
+	accepted, held, rejected, err := w.applyRules(ctx, scope, set.Rules, keys)
 	stats.Accepted, stats.Held = accepted, held
 	stats.Rejected += rejected
 	if err != nil {
@@ -272,8 +316,8 @@ func (w *Worker) Extract(ctx context.Context, scope domain.Scope, job domain.Job
 
 // extractWindow runs the tiers over one window and stores its candidates,
 // adding their dedupe keys to keys and their counts to stats.
-func (w *Worker) extractWindow(ctx context.Context, scope domain.Scope, window extract.Window, known []extract.KnownFact, keys map[string]struct{}, stats *Stats) error {
-	res, err := w.extract(ctx, scope, window, known)
+func (w *Worker) extractWindow(ctx context.Context, scope domain.Scope, set Settings, window extract.Window, known []extract.KnownFact, keys map[string]struct{}, stats *Stats) error {
+	res, err := w.extract(ctx, scope, set, window, known)
 	if err != nil {
 		return err
 	}
@@ -290,6 +334,10 @@ func (w *Worker) extractWindow(ctx context.Context, scope domain.Scope, window e
 		stats.Cached++
 	}
 	for _, c := range res.Candidates {
+		// The same sentence said in two projects is two memories.
+		if key := window.ScopeKey(c.SourceEventIDs); key != "" {
+			c.DedupeKey += "@" + key
+		}
 		payload, err := EncodePayload(c)
 		if err != nil {
 			return fmt.Errorf("consolidate: encode candidate: %w", err)
@@ -334,45 +382,55 @@ func containsString(list []string, s string) bool {
 // and prompt version. The payload is cached under the hot epoch because the
 // dedupe and novelty tiers depend on the live fact set: an entry written before
 // a fact was accepted or forgotten must read as a miss.
-func (w *Worker) extract(ctx context.Context, scope domain.Scope, window extract.Window, known []extract.KnownFact) (extract.Result, error) {
+func (w *Worker) extract(ctx context.Context, scope domain.Scope, set Settings, window extract.Window, known []extract.KnownFact) (extract.Result, error) {
+	ex := set.Extractor
 	if w.cfg.Cache == nil {
-		return w.ex.Extract(ctx, scope, window, known, w.st), nil
+		return ex.Extract(ctx, scope, window, known, w.st), nil
 	}
 	_, hot, err := w.st.Epochs(ctx, scope)
 	if err != nil {
 		// A cache that cannot be stamped is still a cache; fall through rather
 		// than fail an extraction the model could have produced.
 		w.log.Warn("extract cache epoch unavailable", "error", err)
-		return w.ex.Extract(ctx, scope, window, known, w.st), nil
+		return ex.Extract(ctx, scope, window, known, w.st), nil
 	}
-	key := domain.ExtractionCacheKey(scope, w.ex.Model(), w.ex.PromptVersion(), contentHash(window))
-	payload, hit, err := w.cfg.Cache.Fetch(ctx, key, hot, func(ctx context.Context) ([]byte, error) {
-		res := w.ex.Extract(ctx, scope, window, known, w.st)
-		return json.Marshal(res)
-	})
-	if err != nil {
-		w.log.Warn("extract cache read failed", "error", err)
-		return w.ex.Extract(ctx, scope, window, known, w.st), nil
-	}
+	key := domain.ExtractionCacheKey(scope, ex.Model(), ex.PromptVersion(), set.Version, contentHash(window, scope.ScopeKey))
 	var res extract.Result
-	if err := json.Unmarshal(payload, &res); err != nil {
-		w.log.Warn("extract cache payload invalid", "error", err)
-		return w.ex.Extract(ctx, scope, window, known, w.st), nil
+	if payload, ok := w.cfg.Cache.Get(ctx, key, hot); ok && json.Unmarshal(payload, &res) == nil {
+		res.Cached = true
+		return res, nil
 	}
-	res.Cached = hit
+	res = ex.Extract(ctx, scope, window, known, w.st)
+	// A degraded result lacks what the model would have found. Stored, it would
+	// answer for the window until the epoch moves.
+	if len(res.Degraded) > 0 {
+		return res, nil
+	}
+	payload, err := json.Marshal(res)
+	if err != nil {
+		w.log.Warn("extract cache encode failed", "error", err)
+		return res, nil
+	}
+	w.cfg.Cache.Put(ctx, key, hot, payload)
 	return res, nil
 }
 
-// contentHash is the C4 key's content segment: the exact window text.
-func contentHash(w extract.Window) string {
-	sum := sha256.Sum256([]byte(w.Text()))
-	return hex.EncodeToString(sum[:])
+// contentHash is the C4 key's content segment. The result cites the turns and
+// was compared with one project's facts, so the same words said elsewhere are
+// another entry; reuse serves a retried job.
+func contentHash(w extract.Window, project string) string {
+	h := sha256.New()
+	for _, t := range w.Turns {
+		fmt.Fprintf(h, "%s\x00%s\x00%d\x00%s", t.EventID, t.Role, len(t.Content), t.Content)
+	}
+	fmt.Fprintf(h, "\x00%s", project)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // applyRules accepts the pending candidates this window produced that the rules
 // allow. Matching by dedupe key makes a retried window converge: the second run
 // finds the same pending candidates and does not write a second fact.
-func (w *Worker) applyRules(ctx context.Context, scope domain.Scope, keys map[string]struct{}) (accepted, held, rejected int, err error) {
+func (w *Worker) applyRules(ctx context.Context, scope domain.Scope, rules Rules, keys map[string]struct{}) (accepted, held, rejected int, err error) {
 	if len(keys) == 0 {
 		return 0, 0, 0, nil
 	}
@@ -384,12 +442,12 @@ func (w *Worker) applyRules(ctx context.Context, scope domain.Scope, keys map[st
 		if _, ok := keys[c.DedupeKey]; !ok {
 			continue
 		}
-		action, _ := w.cfg.Rules.Decide(c)
+		action, _ := rules.Decide(c)
 		if action != ActionAccept {
 			held++
 			continue
 		}
-		if _, err := AcceptWithRate(ctx, w.st, scope, c, w.cfg.Rules.ReinforceRate); err != nil {
+		if _, err := AcceptWithRate(ctx, w.st, scope, c, rules.ReinforceRate); err != nil {
 			if errors.Is(err, domain.ErrForgottenSource) || errors.Is(err, domain.ErrBadCandidateState) {
 				rejected++
 				continue
@@ -410,7 +468,7 @@ func Accept(ctx context.Context, st Store, scope domain.Scope, c domain.Candidat
 
 // AcceptWithRate is Accept with the policy's reinforcement rate.
 func AcceptWithRate(ctx context.Context, st Store, scope domain.Scope, c domain.Candidate, rate float64) (domain.ConsolidationResult, error) {
-	fact, err := Fact(c, time.Now().UTC())
+	fact, err := Fact(c)
 	if err != nil {
 		return domain.ConsolidationResult{}, err
 	}
@@ -418,26 +476,18 @@ func AcceptWithRate(ctx context.Context, st Store, scope domain.Scope, c domain.
 	return st.AcceptCandidate(ctx, scope, c.ID, fact)
 }
 
-// knownFacts loads the live facts a window is compared against. The list is
-// capped because dedupe is linear: a user with a huge journal pays for the
-// newest facts only, which is where a restatement would appear.
+// maxKnownFacts bounds the dedupe, which is linear. The newest facts are where
+// a restatement would appear.
+const maxKnownFacts = 200
+
 func (w *Worker) knownFacts(ctx context.Context, scope domain.Scope) ([]extract.KnownFact, error) {
-	hits, err := w.st.ListFacts(ctx, scope)
+	hits, err := w.st.KnownFacts(ctx, scope, maxKnownFacts)
 	if err != nil {
 		return nil, fmt.Errorf("consolidate: list facts: %w", err)
 	}
-	const maxKnown = 200
-	out := make([]extract.KnownFact, 0, min(len(hits), maxKnown))
+	out := make([]extract.KnownFact, 0, len(hits))
 	for _, h := range hits {
-		if len(out) >= maxKnown {
-			break
-		}
-		out = append(out, extract.KnownFact{
-			ID:        h.ID,
-			Kind:      candidateKindFor(h.Kind),
-			Statement: h.Statement,
-			Vector:    h.Vector,
-		})
+		out = append(out, extract.KnownFact{ID: h.ID, Kind: candidateKindFor(h.Kind), Statement: h.Statement})
 	}
 	return out, nil
 }
@@ -458,18 +508,21 @@ func candidateKindFor(kind string) string {
 }
 
 // windowTurns keeps the turns that fall inside the job's window. A job with no
-// bounds (the session_start case) sees the whole session.
+// bounds (the session_start case) sees the whole session. The bounds are widened
+// by a microsecond: the database rounds an event's time but the job's bounds are
+// truncated, so a turn could fall just outside its own window.
 func windowTurns(events []event.Event, job domain.Job) []extract.Turn {
+	const slack = time.Microsecond
 	turns := extract.FromEvents(events)
 	if job.WindowStart.IsZero() && job.WindowEnd.IsZero() {
 		return turns
 	}
 	out := make([]extract.Turn, 0, len(turns))
 	for _, t := range turns {
-		if !job.WindowStart.IsZero() && t.Ts.Before(job.WindowStart) {
+		if !job.WindowStart.IsZero() && t.Ts.Before(job.WindowStart.Add(-slack)) {
 			continue
 		}
-		if !job.WindowEnd.IsZero() && t.Ts.After(job.WindowEnd) {
+		if !job.WindowEnd.IsZero() && t.Ts.After(job.WindowEnd.Add(slack)) {
 			continue
 		}
 		out = append(out, t)
@@ -478,7 +531,7 @@ func windowTurns(events []event.Event, job domain.Job) []extract.Turn {
 }
 
 func (w *Worker) finishJob(ctx context.Context, scope domain.Scope, jobID, status string, stats Stats, cause error) {
-	if err := w.st.FinishJob(ctx, scope, jobID, status, statsPayload(stats), errText(cause)); err != nil {
+	if err := w.st.FinishJob(ctx, scope, jobID, w.cfg.Owner, status, statsPayload(stats), errText(cause)); err != nil {
 		w.log.Warn("finish job failed", "job", jobID, "err", err)
 	}
 }

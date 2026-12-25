@@ -28,6 +28,7 @@ type registryFixture struct {
 	ts      *httptest.Server
 	st      *postgres.Store
 	db      *sql.DB
+	dsn     string
 	auth    *switchAuth
 	tenantB string
 	userB   string
@@ -68,7 +69,7 @@ func newRegistryFixture(t *testing.T) registryFixture {
 		st, pol, pv, authenticator, "test").WithCache(cache.NewLRU(128))
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return registryFixture{ts: ts, st: st, db: db, auth: authenticator, tenantB: tenantB, userB: userB}
+	return registryFixture{ts: ts, st: st, db: db, dsn: dbPath, auth: authenticator, tenantB: tenantB, userB: userB}
 }
 
 func (f registryFixture) asTenant(t *testing.T, tenantID, userID string) {

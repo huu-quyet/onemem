@@ -19,17 +19,17 @@ type Policy struct {
 	Compaction Compaction `json:"compaction"`
 	Retrieval  Retrieval  `json:"retrieval"`
 	Capture    Capture    `json:"capture"`
-	// Models is nil unless a policy opts into model budgets, so the P0 hash of
+	// Models is nil unless a policy opts into model budgets, so the original hash of
 	// an untouched policy is unchanged.
 	Models *Models `json:"models,omitempty"`
 	// RateLimit is nil unless a tenant overrides the process request limits.
-	// The pointer plus omitempty keeps the P0 hash unchanged.
+	// The pointer plus omitempty keeps the original hash unchanged.
 	RateLimit *RateLimit `json:"rate_limit,omitempty"`
 	// Extract is nil unless a tenant tunes extraction or consolidation. The
-	// pointer plus omitempty keeps the P0 hash unchanged.
+	// pointer plus omitempty keeps the original hash unchanged.
 	Extract *ExtractPolicy `json:"extract,omitempty"`
 	// Registry is nil unless a tenant tunes skill and procedure activation. The
-	// pointer plus omitempty keeps the P0 hash unchanged.
+	// pointer plus omitempty keeps the original hash unchanged.
 	Registry *RegistryPolicy `json:"registry,omitempty"`
 }
 
@@ -45,7 +45,7 @@ type RegistryPolicy struct {
 	MaxSkills *int `json:"max_skills,omitempty"`
 }
 
-// Registry defaults from memory-model.md §5-§6.
+// Registry defaults: how often a procedure must succeed before it is promoted.
 const (
 	DefaultPromoteMinRuns = 3
 	DefaultPromoteMinRate = 0.6
@@ -105,6 +105,14 @@ type ExtractPolicy struct {
 	ReinforceRate *float64 `json:"reinforce_rate,omitempty"`
 }
 
+// What an unset extract field means. Extraction uses them, and a project policy
+// is narrowed against them.
+const (
+	DefaultAutoAcceptConfidence = 0.9
+	DefaultDedupeThreshold      = 0.92
+	DefaultNoveltyThreshold     = 0.80
+)
+
 type Storage struct {
 	Dir    string `json:"dir"`
 	Export Export `json:"export"`
@@ -136,7 +144,7 @@ type Retrieval struct {
 	CandidateK int     `json:"candidate_k"`
 	RRFK       int     `json:"rrf_k"`
 	MMRLambda  float64 `json:"mmr_lambda"`
-	// The optional P2 stages below are pointers with omitempty. A policy that
+	// The optional stages below are pointers with omitempty. A policy that
 	// leaves them untouched keeps hashing exactly as it did before.
 	Rerank  *RerankPolicy        `json:"rerank,omitempty"`
 	Rewrite *RewritePolicy       `json:"rewrite,omitempty"`
@@ -155,11 +163,10 @@ type RerankPolicy struct {
 	MaxDocChars int `json:"max_doc_chars,omitempty"`
 }
 
-// Rerank defaults from context-pipeline.md §4.3 and §8. The excerpt bound is
+// Rerank defaults. The excerpt bound is
 // measured, not chosen: a cross-encoder's cost grows with the tokens of every
 // (query, document) pair, and on the reference GPU 20 conversational turns at
-// ~850 characters cost 319-365 ms p95 per call against 106-149 ms at 160-240
-// (docs/reports/phase-06-rerank-hot-path.md).
+// ~850 characters cost 319-365 ms p95 per call against 106-149 ms at 160-240.
 const (
 	DefaultRerankTopIn       = 20
 	DefaultRerankTopOut      = 8
@@ -225,8 +232,8 @@ type Capture struct {
 
 // Models is the policy-plane view of the model configuration. Endpoints and
 // credentials stay in the process plane; a policy may only name a profile and
-// cap what the hub spends on it. Both fields are pointers with omitempty so a
-// P0 policy keeps hashing exactly as it did before this block existed.
+// cap what the hub spends on it. Both fields are pointers with omitempty so an
+// original policy keeps hashing exactly as it did before this block existed.
 type Models struct {
 	Summary *SummaryModel `json:"summary,omitempty"`
 }

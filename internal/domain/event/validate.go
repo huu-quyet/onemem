@@ -11,7 +11,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-// Validation codes from docs/event-envelope.md §4. Keep them stable: clients
+// Validation codes of the event contract. Keep them stable: clients
 // branch on the code, not on the message.
 const (
 	CodeInvalidJSON              = "invalid_json"
@@ -115,7 +115,7 @@ func (ev *Event) Validate(opts Options) error {
 	if ev.BranchID == "" {
 		ev.BranchID = ZeroBranchID
 	} else if ev.BranchID != ZeroBranchID {
-		return invalid(CodeInvalidField, "branch_id", "P0 reserves branch_id = %s", ZeroBranchID)
+		return invalid(CodeInvalidField, "branch_id", "branch_id must be %s: branches are not supported", ZeroBranchID)
 	}
 	if ev.Seq != nil && *ev.Seq < 0 {
 		return invalid(CodeInvalidField, "seq", "seq must be >= 0")

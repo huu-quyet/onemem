@@ -227,7 +227,7 @@ func checkPostgres(ctx context.Context, cfg config.Config, opts Options) []Check
 			// The recorded width must be the width the columns actually store,
 			// otherwise every write is silently truncated or rejected.
 			mismatched := []string{}
-			for _, table := range []string{"memory_facts", "entities", "skills", "procedures"} {
+			for _, table := range []string{"memory_facts", "entities", "skills", "procedures", "decisions"} {
 				var typmod int
 				err := conn.QueryRow(ctx, `
 					SELECT atttypmod FROM pg_attribute
@@ -283,20 +283,10 @@ func checkPostgres(ctx context.Context, cfg config.Config, opts Options) []Check
 		add("branch", StatusOK, "")
 	}
 
-	var epochNull int
-	_ = conn.QueryRow(ctx, `SELECT count(*) FROM onemem.users WHERE epoch_cold IS NULL OR epoch_hot IS NULL`).Scan(&epochNull)
-	if epochNull != 0 {
-		add("epochs", StatusFail, "users with NULL epoch")
-	} else {
-		add("epochs", StatusOK, "")
-	}
-
 	if cfg.AuthMode != config.ModeEmbedded {
-		var links int
-		_ = conn.QueryRow(ctx, `SELECT count(*) FROM to_regclass('onemem.api_tokens')`).Scan(&links)
-		var tenantLinks int
-		_ = conn.QueryRow(ctx, `SELECT count(*) FROM to_regclass('onemem.tenant_links')`).Scan(&tenantLinks)
-		if links == 0 || tenantLinks == 0 {
+		var linked bool
+		_ = conn.QueryRow(ctx, `SELECT to_regclass('onemem.api_tokens') IS NOT NULL AND to_regclass('onemem.tenant_links') IS NOT NULL`).Scan(&linked)
+		if !linked {
 			add("identity", StatusFail, "api_tokens/tenant_links missing; run migrate")
 		} else {
 			add("identity", StatusOK, "")
@@ -311,17 +301,10 @@ func checkPostgres(ctx context.Context, cfg config.Config, opts Options) []Check
 	return out
 }
 
-func jwksCheck(ctx context.Context, cfg config.Config) Check {
-	if len(cfg.JWKSURL) < 8 || (cfg.JWKSURL[:8] != "https://") {
-		return Check{Name: "jwks", Status: StatusFail, Detail: "ONEMEM_JWKS_URL must be https"}
-	}
-	return Check{Name: "jwks", Status: StatusOK, Detail: "https"}
-}
-
 func checkCache(cfg config.Config) []Check {
 	switch cfg.CacheDriver {
 	case "redis":
-		return []Check{{Name: "cache", Status: StatusFail, Detail: "redis driver is not supported in P0"}}
+		return []Check{{Name: "cache", Status: StatusFail, Detail: "redis driver is not supported"}}
 	case "bbolt":
 		if cfg.CacheDir == "" {
 			return []Check{{Name: "cache", Status: StatusFail, Detail: "bbolt needs ONEMEM_CACHE_DIR"}}

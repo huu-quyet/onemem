@@ -159,7 +159,7 @@ func resolveDatasetPath(name, dataDir string) (path, format string, err error) {
 		}
 		return candidate, detectFormat(candidate), nil
 	}
-	return "", "", fmt.Errorf("dataset %q not found (looked in %s); see docs/testing.md §15", name, dataDir)
+	return "", "", fmt.Errorf("dataset %q not found (looked in %s); see the package comment", name, dataDir)
 }
 
 func detectFormat(path string) string {

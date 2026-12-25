@@ -79,14 +79,20 @@ func (w *statusWriter) WriteHeader(code int) {
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, err := s.auth.Authenticate(r.Context(), r)
+		if err == nil {
+			p, err = s.delegate(r, p)
+		}
 		if err != nil {
 			var ae *auth.Error
 			if errors.As(err, &ae) {
 				writeError(w, r, ae.Status, ae.Code, ae.Message)
 				return
 			}
-			slog.Warn("auth error", "request_id", requestIDFrom(r.Context()), "error", err)
-			writeError(w, r, http.StatusUnauthorized, "unauthenticated", "authentication required")
+			// The credential was not judged. 401 would make a client drop a good
+			// token; 503 makes it retry.
+			slog.Error("authentication unavailable", "request_id", requestIDFrom(r.Context()), "error", err)
+			w.Header().Set("Retry-After", "5")
+			writeError(w, r, http.StatusServiceUnavailable, "unavailable", "authentication is temporarily unavailable")
 			return
 		}
 		if s.cfg.RateLimitEnabled {

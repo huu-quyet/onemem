@@ -22,8 +22,9 @@ import (
 
 // mcpTools is the complete MCP tool surface. Curation (promote, deprecate,
 // accepting a fact or skill) is a human action on the hub and must never be
-// reachable from a model through MCP.
-var mcpTools = []string{"decision", "forget", "note", "recall", "retain"}
+// reachable from a model through MCP. feedback records a verdict and changes no
+// memory and no ranking.
+var mcpTools = []string{"decide", "feedback", "forget", "note", "recall", "retain"}
 
 // connectMCP runs the MCP tool server against a real hub URL and returns a
 // client session, the way `onemem mcp` serves a host over stdio.
@@ -157,7 +158,7 @@ func TestMCPCannotCurate(t *testing.T) {
 		if err != nil || !isErr || !strings.Contains(text, "insufficient_scope") {
 			t.Fatalf("note without memory.curate: err=%v isErr=%v text=%q", err, isErr, text)
 		}
-		text, isErr, err = callTool(t, cs, "decision", map[string]any{"statement": "use PostgreSQL 16"})
+		text, isErr, err = callTool(t, cs, "decide", map[string]any{"statement": "use PostgreSQL 16"})
 		if err != nil || !isErr || !strings.Contains(text, "insufficient_scope") {
 			t.Fatalf("decision without memory.curate: err=%v isErr=%v text=%q", err, isErr, text)
 		}
@@ -174,7 +175,7 @@ func TestMCPCannotCurate(t *testing.T) {
 		if text, isErr, err := callTool(t, cs, "note", map[string]any{"content": "deploys go through CI"}); err != nil || isErr {
 			t.Fatalf("note: err=%v text=%q", err, text)
 		}
-		if text, isErr, err := callTool(t, cs, "decision", map[string]any{"statement": "use PostgreSQL 16"}); err != nil || isErr {
+		if text, isErr, err := callTool(t, cs, "decide", map[string]any{"statement": "use PostgreSQL 16"}); err != nil || isErr {
 			t.Fatalf("decision: err=%v text=%q", err, text)
 		}
 		kinds := storedKinds(t, st, sw.p)

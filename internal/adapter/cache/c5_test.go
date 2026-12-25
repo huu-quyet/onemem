@@ -2,7 +2,6 @@ package cache
 
 import (
 	"context"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -136,73 +135,5 @@ func TestEmbeddingCacheForwardsQueryTimeoutAndNilSafety(t *testing.T) {
 	}
 	if got := NewEmbeddingCache(nil).Wrap(nil, "t", 1); got != nil {
 		t.Fatal("nil embedder must stay nil")
-	}
-}
-
-// A request that observed a newer hot epoch must not join a computation that
-// started under the older epoch; it computes its own result.
-func TestRetrievalFetchDoesNotShareAcrossEpochs(t *testing.T) {
-	rc := NewRetrievalCache(NewLRU(100))
-	ctx := context.Background()
-	release := make(chan struct{})
-	started := make(chan struct{})
-
-	var wg sync.WaitGroup
-	var old []byte
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		old, _, _ = rc.Fetch(ctx, "k", 1, func(context.Context) ([]byte, error) {
-			close(started)
-			<-release
-			return []byte("epoch-1"), nil
-		})
-	}()
-	<-started
-
-	done := make(chan []byte, 1)
-	go func() {
-		got, _, _ := rc.Fetch(ctx, "k", 2, func(context.Context) ([]byte, error) {
-			return []byte("epoch-2"), nil
-		})
-		done <- got
-	}()
-	select {
-	case got := <-done:
-		if string(got) != "epoch-2" {
-			t.Fatalf("epoch 2 request got %q", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("epoch 2 request joined the epoch 1 flight")
-	}
-	close(release)
-	wg.Wait()
-	if string(old) != "epoch-1" {
-		t.Fatalf("epoch 1 request got %q", old)
-	}
-}
-
-func TestRetrievalFetchSharesWithinOneEpoch(t *testing.T) {
-	rc := NewRetrievalCache(NewLRU(100))
-	ctx := context.Background()
-	var calls atomic.Int32
-	release := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, _, _ = rc.Fetch(ctx, "k", 5, func(context.Context) ([]byte, error) {
-				calls.Add(1)
-				<-release
-				return []byte("v"), nil
-			})
-		}()
-	}
-	time.Sleep(50 * time.Millisecond)
-	close(release)
-	wg.Wait()
-	if calls.Load() != 1 {
-		t.Fatalf("computations = %d, want 1 shared flight", calls.Load())
 	}
 }

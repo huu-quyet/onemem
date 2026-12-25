@@ -3,10 +3,11 @@ package memory
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/huu-quyet/onemem/internal/domain"
 	"github.com/huu-quyet/onemem/internal/domain/event"
 	"github.com/huu-quyet/onemem/internal/domain/llm"
 	"github.com/huu-quyet/onemem/internal/domain/policy"
@@ -26,15 +27,15 @@ type Summary struct {
 // Summarizer produces the text that replaces a session's covered history. Every
 // implementation must return a bounded, deterministic-on-failure summary.
 type Summarizer interface {
-	Summarize(ctx context.Context, events []event.Event, target int) Summary
+	Summarize(ctx context.Context, scope domain.Scope, events []event.Event, target int) Summary
 }
 
-// Heuristic is the default summarizer: first sentence of every turn until the
-// budget, then tool statistics. It needs no model and never degrades.
+// Heuristic is the default summarizer: the first sentence of the newest turns
+// that fit the budget, then tool statistics. It needs no model and never degrades.
 type Heuristic struct{}
 
 // Summarize implements Summarizer.
-func (Heuristic) Summarize(_ context.Context, events []event.Event, target int) Summary {
+func (Heuristic) Summarize(_ context.Context, _ domain.Scope, events []event.Event, target int) Summary {
 	text, tok := Summarize(events, target)
 	return Summary{Text: text, Tokens: tok, Model: "heuristic"}
 }
@@ -47,16 +48,28 @@ type LLM struct {
 	MaxInputTokens int
 	MaxTokens      int
 	Timeout        time.Duration
-	Budget         *DailyBudget
+	// Budget charges DailyTokens per user and day; ForPolicy sets the limit from
+	// the tenant's policy, and zero means unlimited.
+	Budget      Charger
+	DailyTokens int64
 }
+
+// Charger charges tokens against a daily cap and reports whether they fit.
+type Charger interface {
+	TakeBudget(ctx context.Context, scope domain.Scope, capability string, day time.Time, tokens, budget int64) (bool, error)
+}
+
+// DegradedBudgetStore means the budget could not be charged, so the model was
+// not called.
+const DegradedBudgetStore = "summary_budget_unavailable"
 
 // DefaultSummaryTimeout bounds one summarization call.
 const DefaultSummaryTimeout = 20 * time.Second
 
 // Summarize implements Summarizer.
-func (l *LLM) Summarize(ctx context.Context, events []event.Event, target int) Summary {
+func (l *LLM) Summarize(ctx context.Context, scope domain.Scope, events []event.Event, target int) Summary {
 	fallback := func(reason string) Summary {
-		out := Heuristic{}.Summarize(ctx, events, target)
+		out := Heuristic{}.Summarize(ctx, scope, events, target)
 		if reason != "" {
 			out.Degraded = append(out.Degraded, reason)
 		}
@@ -69,8 +82,14 @@ func (l *LLM) Summarize(ctx context.Context, events []event.Event, target int) S
 	if prompt == "" {
 		return fallback("")
 	}
-	if l.Budget != nil && !l.Budget.Take(int64(promptTokens)) {
-		return fallback(llm.CodeBudgetExhausted)
+	if l.Budget != nil && l.DailyTokens > 0 {
+		ok, err := l.Budget.TakeBudget(ctx, scope, "summary", time.Now().UTC(), int64(promptTokens), l.DailyTokens)
+		if err != nil {
+			return fallback(DegradedBudgetStore)
+		}
+		if !ok {
+			return fallback(llm.CodeBudgetExhausted)
+		}
 	}
 	timeout := l.Timeout
 	if timeout <= 0 {
@@ -131,6 +150,14 @@ func ForPolicy(configured Summarizer, pol policy.Policy) (Summarizer, string) {
 		if configured == nil {
 			return Heuristic{}, llm.CodeNoSummaryModel
 		}
+		if model, ok := configured.(*LLM); ok && model != nil {
+			limited := *model
+			limited.DailyTokens = 0
+			if pol.Models != nil && pol.Models.Summary != nil && pol.Models.Summary.BudgetTokensPerDay != nil {
+				limited.DailyTokens = *pol.Models.Summary.BudgetTokensPerDay
+			}
+			return &limited, ""
+		}
 		return configured, ""
 	case "none":
 		return Heuristic{}, ""
@@ -155,16 +182,15 @@ const summarySystemPrompt = "You compress one coding-agent session for later rec
 	"Keep decisions, facts about the user and the repository, file paths, open tasks and failures. " +
 	"Write 5-12 short bullet points, no preamble, no repetition."
 
-// transcript renders the session as a bounded user/assistant transcript.
+// transcript renders the newest user and assistant turns that fit maxTokens, in
+// the order they were said. The end of a session holds its open tasks and final
+// decisions, so the beginning is what a long session loses.
 func transcript(events []event.Event, maxTokens int) (string, int) {
-	var b strings.Builder
+	var lines []string
 	used := 0
-	for i := range events {
+	for i := len(events) - 1; i >= 0; i-- {
 		ev := &events[i]
-		if ev.Kind != event.KindTurn || ev.Content == nil || *ev.Content == "" {
-			continue
-		}
-		if ev.Role != event.RoleUser && ev.Role != event.RoleAssistant {
+		if !spoken(ev) {
 			continue
 		}
 		line := string(ev.Role) + ": " + strings.TrimSpace(*ev.Content)
@@ -172,56 +198,17 @@ func transcript(events []event.Event, maxTokens int) (string, int) {
 		if used+n > maxTokens && used > 0 {
 			break
 		}
-		b.WriteString(line)
-		b.WriteByte('\n')
+		lines = append(lines, line)
 		used += n
 	}
-	return strings.TrimSpace(b.String()), used
+	slices.Reverse(lines)
+	return strings.Join(lines, "\n"), used
 }
 
-// DailyBudget caps how many model tokens compaction may spend per UTC day. The
-// counter is process-local: a restart forgets the day's spend, which is
-// acceptable for a safety valve, not an accounting ledger.
-type DailyBudget struct {
-	mu    sync.Mutex
-	day   string
-	used  int64
-	limit int64
-}
-
-// NewDailyBudget returns a budget of limit tokens per UTC day. A non-positive
-// limit disables the cap.
-func NewDailyBudget(limit int64) *DailyBudget { return &DailyBudget{limit: limit} }
-
-// Take reserves n tokens when the day's budget allows it.
-func (d *DailyBudget) Take(n int64) bool {
-	if d == nil || d.limit <= 0 {
-		return true
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	day := time.Now().UTC().Format("2006-01-02")
-	if d.day != day {
-		d.day, d.used = day, 0
-	}
-	if d.used+n > d.limit {
-		return false
-	}
-	d.used += n
-	return true
-}
-
-// Used reports the tokens spent today, for status output and tests.
-func (d *DailyBudget) Used() int64 {
-	if d == nil {
-		return 0
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.day != time.Now().UTC().Format("2006-01-02") {
-		return 0
-	}
-	return d.used
+// spoken reports whether an event is a user or assistant turn with text.
+func spoken(ev *event.Event) bool {
+	return ev.Kind == event.KindTurn && ev.Content != nil && strings.TrimSpace(*ev.Content) != "" &&
+		(ev.Role == event.RoleUser || ev.Role == event.RoleAssistant)
 }
 
 func truncateRunes(s string, n int) string {

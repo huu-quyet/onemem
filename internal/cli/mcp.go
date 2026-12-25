@@ -28,11 +28,13 @@ func newMCPCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mcp",
 		Short: "Serve memory tools over the Model Context Protocol (stdio)",
-		Long: "Serve the note, decision, recall, and forget tools on stdin/stdout.\n\n" +
+		Long: "Serve the retain, recall, note, decide and forget tools on stdin/stdout.\n" +
+			"A server that is already running offers the same tools at /mcp, where the\n" +
+			"token alone says who the user is.\n\n" +
 			"The tenant and user are not discoverable from the token, so pass them with\n" +
 			"--tenant-id and --user-id or set ONEMEM_TENANT_ID and ONEMEM_USER_ID.\n" +
 			"The token needs memory.read, memory.write, and memory.curate for note and\n" +
-			"decision to be accepted.",
+			"decide to be accepted.",
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -60,7 +62,7 @@ func newMCPCmd() *cobra.Command {
 			return srv.Run(ctx)
 		},
 	}
-	cmd.Flags().StringVar(&hubURL, "hub-url", envDefault("ONEMEM_URL", envDefault("ONEMEM_URL", "http://127.0.0.1:8080")), "hub base URL")
+	cmd.Flags().StringVar(&hubURL, "hub-url", envDefault("ONEMEM_URL", "http://127.0.0.1:8080"), "hub base URL")
 	cmd.Flags().StringVar(&token, "token", os.Getenv("ONEMEM_TOKEN"), "API token (default $ONEMEM_TOKEN); leave empty only when the hub does not require auth")
 	cmd.Flags().StringVar(&tenantID, "tenant-id", os.Getenv("ONEMEM_TENANT_ID"), "tenant the token belongs to")
 	cmd.Flags().StringVar(&userID, "user-id", os.Getenv("ONEMEM_USER_ID"), "user the token belongs to")

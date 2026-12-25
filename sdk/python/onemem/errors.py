@@ -11,6 +11,7 @@ class APIError(Exception):
     ``code`` is the hub's error code when the hub answered (``insufficient_scope``,
     ``seq_conflict``, ...) and a client-side code otherwise (``hub_unreachable``,
     ``decode_failed``). Callers should branch on the code, not on the message.
+    ``retry_after`` is the number of seconds the hub asked to wait, if it did.
     """
 
     def __init__(
@@ -20,6 +21,7 @@ class APIError(Exception):
         message: str,
         request_id: str | None = None,
         details: Any = None,
+        retry_after: float | None = None,
     ) -> None:
         super().__init__(f"hub {status} {code}: {message}" if status else f"{code}: {message}")
         self.status = status
@@ -27,6 +29,7 @@ class APIError(Exception):
         self.message = message
         self.request_id = request_id
         self.details = details
+        self.retry_after = retry_after
 
     def __str__(self) -> str:  # pragma: no cover - inherited formatting is enough
         return super().__str__()

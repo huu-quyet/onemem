@@ -15,7 +15,7 @@ import (
 )
 
 // TestEmbedInitRebuildsTheVectorSchema drives `embed init` against a real
-// database: the four columns, the HNSW index and the v_active_facts view move
+// database: the vector columns, the HNSW index and the v_active_facts view move
 // to the new width in one transaction, grants and view options survive, a
 // live serve lock or existing vectors refuse the change, and vector recall
 // works at both widths.

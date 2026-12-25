@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/huu-quyet/onemem/internal/usecase/consolidate"
 	"github.com/huu-quyet/onemem/internal/usecase/embedding"
 	"github.com/huu-quyet/onemem/internal/usecase/memory"
+	"github.com/huu-quyet/onemem/internal/usecase/recall"
 	"github.com/huu-quyet/onemem/internal/usecase/retrieve"
 )
 
@@ -61,7 +63,10 @@ func Serve(ctx context.Context, opt Options) error {
 		return err
 	}
 	if cfg.OTLPEndpoint != "" {
-		slog.Info("tracing enabled", "endpoint_host", cfg.OTLPEndpoint)
+		// The URL may carry credentials.
+		if u, err := url.Parse(cfg.OTLPEndpoint); err == nil {
+			slog.Info("tracing enabled", "endpoint_host", u.Host)
+		}
 	}
 	defer func() {
 		fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -90,6 +95,13 @@ func Serve(ctx context.Context, opt Options) error {
 		return err
 	}
 	defer lock.Close()
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	go func() {
+		if err := lock.Watch(ctx, 10*time.Second); err != nil {
+			stop(err)
+		}
+	}()
 
 	if s.cache, err = cache.New(cfg.CacheDriver, cfg.CacheDir); err != nil {
 		return err
@@ -112,6 +124,11 @@ func Serve(ctx context.Context, opt Options) error {
 		WithCache(s.cache).WithSchemaVersion(migrate.Latest()).WithMetrics(s.metrics).
 		WithTrustedProxies(proxies).WithTenantPolicies(st, policy.DefaultResolverTTL)
 
+	if keep := cfg.RecallTraceRetention; keep > 0 {
+		traces := recall.NewTraceLog(st, keep, s.metrics.TracesDropped)
+		s.http.WithRecallTraces(traces)
+		background(ctx, "recall trace writer", traces.Run)
+	}
 	if err := s.wireModels(ctx); err != nil {
 		return err
 	}
@@ -125,6 +142,9 @@ func Serve(ctx context.Context, opt Options) error {
 	defer cancel()
 	if err := s.http.Drain(drainCtx); err != nil {
 		slog.Warn("background work not drained", "err", err)
+	}
+	if errors.Is(context.Cause(ctx), postgres.ErrServeLockLost) {
+		return context.Cause(ctx)
 	}
 	return serveErr
 }
@@ -184,17 +204,16 @@ func (s *server) wireModels(ctx context.Context) error {
 			return err
 		}
 		s.chatter = s.metrics.WrapChatter(client)
-		limit := summaryBudget(s.Policy)
 		s.http.WithSummarizer(&memory.LLM{
 			Chatter:        s.chatter,
 			PromptVersion:  memory.SummaryPromptVersion,
 			MaxInputTokens: e.MaxInputTokens,
 			MaxTokens:      e.MaxTokens,
-			Budget:         memory.NewDailyBudget(limit),
+			Budget:         s.store,
 		})
 		// Policy retrieval.rewrite holds the switch and the budget.
 		s.http.WithRewriter(retrieve.NewRewriter(s.chatter))
-		slog.Info("llm configured", "model", client.Model(), "summary_budget_tokens_per_day", limit)
+		slog.Info("llm configured", "model", client.Model())
 	}
 	return nil
 }
@@ -203,7 +222,7 @@ func (s *server) wireModels(ctx context.Context) error {
 // exists: without one the hub would only queue work it cannot drain. `onemem
 // extract` runs the heuristic tiers by hand.
 func (s *server) startExtraction(ctx context.Context) {
-	if !s.Config.ExtractEnabled || !s.Policy.Capture.ExtractEnabled {
+	if !s.Config.ExtractEnabled {
 		return
 	}
 	if s.chatter == nil {
@@ -213,16 +232,14 @@ func (s *server) startExtraction(ctx context.Context) {
 	ex := NewExtractor(s.Policy, s.chatter, s.embedder)
 	s.http.WithExtractionQueue(consolidate.NewQueue(s.store))
 	worker := consolidate.New(s.store, ex, consolidate.Config{
-		Owner: "serve",
-		Rules: ExtractRules(s.Policy),
-		Cache: cache.NewExtractionCache(s.cache),
+		Settings: extractSettings(s.http.Policies(), s.chatter, s.embedder),
+		Cache:    cache.NewExtractionCache(s.cache),
 	})
 	go worker.Run(ctx)
 	if s.metrics != nil {
 		go runBacklogGauge(ctx, s.metrics, s.store, 30*time.Second)
 	}
-	slog.Info("extract worker started", "model", ex.Model(), "prompt_version", ex.PromptVersion(),
-		"budget_tokens_per_day", extractBudget(s.Policy))
+	slog.Info("extract worker started", "model", ex.Model(), "prompt_version", ex.PromptVersion())
 }
 
 func (s *server) startRetention(ctx context.Context) {
@@ -244,13 +261,6 @@ func background(ctx context.Context, name string, fn func(context.Context) error
 			slog.Warn(name+" stopped", "err", err)
 		}
 	}()
-}
-
-func summaryBudget(pol policy.Policy) int64 {
-	if pol.Models == nil || pol.Models.Summary == nil || pol.Models.Summary.BudgetTokensPerDay == nil {
-		return 0
-	}
-	return *pol.Models.Summary.BudgetTokensPerDay
 }
 
 // runBacklogGauge refreshes onemem_extract_backlog until ctx ends. A failed read

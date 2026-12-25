@@ -60,8 +60,13 @@ func TestCompactReplaysUnderOneIdempotencyKey(t *testing.T) {
 			t.Fatalf("generation %d was written %d times", g, n)
 		}
 	}
-	if got := countPostGenerations(t, db); got != base+3 {
-		t.Fatalf("post events after the race = %d, want %d", got, base+3)
+	// Both may run, or the later one replays the stored answer of the first.
+	want := base + 3
+	if gens[0] == gens[1] {
+		want = base + 2
+	}
+	if got := countPostGenerations(t, db); got != want {
+		t.Fatalf("post events after the race = %d, want %d for generations %v", got, want, gens)
 	}
 	for _, g := range gens {
 		if g < 1 {

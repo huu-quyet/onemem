@@ -25,6 +25,8 @@ type Candidate struct {
 	// At is when a journal hit happened; facts use ValidFrom instead. The
 	// temporal source reads it.
 	At time.Time
+	// Status is the register status of a decision.
+	Status string
 	// Fused is the reciprocal-rank score filled in by Fuse.
 	Fused float64
 }

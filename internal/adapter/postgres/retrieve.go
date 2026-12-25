@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -41,7 +43,7 @@ func liveVectors(ctx context.Context, tx pgx.Tx, scope domain.Scope, kindFilter 
 const vectorSelect = `
 	SELECT id::text, kind, statement, confidence, valid_from, valid_to,
 	       source_event_ids::text[],
-	       coalesce((SELECT array_agg(t) FROM jsonb_array_elements_text(extra->'tags') AS t), '{}'),
+	       ` + factTags + `,
 	       1 - (embedding <=> $3::vector) AS score
 	FROM onemem.memory_facts
 	WHERE tenant_id = $1 AND user_id = $2
@@ -129,13 +131,46 @@ func trySetLocal(ctx context.Context, tx pgx.Tx, stmt string) {
 	_, _ = tx.Exec(ctx, "RELEASE SAVEPOINT onemem_guc")
 }
 
-const eventSelect = `
+// rankedEvents builds the query for n terms, bound from $6 on. It ranks like BM25,
+// which ts_rank is not: a term that few of the matching events contain weighs
+// more, and a long event does not win by length. ts_rank of one term is its
+// frequency, already damped. The length counts for 0.3 (b in BM25): chosen on
+// LoCoMo, checked on LongMemEval. The statistics come from the matching rows, so
+// no table of document frequencies has to be kept.
+//
+// An OR of twelve terms can match a user's whole history, so the work per row
+// stays small: each query is parsed once (the sub-selects), and the weights are
+// computed once. MATERIALIZED is needed: with stale table statistics PostgreSQL
+// otherwise recomputes the weights for every row, which took 20 s on 12,000 events.
+//
+// Decisions are left out: the journal keeps the rejected and superseded ones, and
+// only the register knows which are in force.
+func rankedEvents(n int) string {
+	freqs, weights, sum := make([]string, n), make([]string, n), make([]string, n)
+	for i := range n {
+		freqs[i] = fmt.Sprintf("ts_rank(content_tsv, (SELECT to_tsquery('simple', $%d)))::float8 AS f%d", i+6, i)
+		found := fmt.Sprintf("count(*) FILTER (WHERE f%d > 0)", i)
+		weights[i] = fmt.Sprintf("ln(1 + (count(*) - %s + 0.5) / (%s + 0.5))::float8 AS w%d", found, found, i)
+		sum[i] = fmt.Sprintf("f%d * w%d", i, i)
+	}
+	return `
+	WITH hit AS MATERIALIZED (
+		SELECT id, session_id, kind, ts, content, length(content_tsv)::float8 AS len,
+		       ` + strings.Join(freqs, ", ") + `
+		  FROM onemem.events
+		 WHERE tenant_id = $1 AND user_id = $2
+		   AND content_tsv @@ (SELECT to_tsquery('simple', $3))
+		   AND kind IN ('turn', 'note')
+		   AND scope_key IN ('', $5)
+	), stat AS MATERIALIZED (
+		SELECT greatest(avg(len), 1) AS avg_len, ` + strings.Join(weights, ", ") + ` FROM hit
+	)
 	SELECT id::text, session_id::text, kind, ts, coalesce(content, ''),
-	       ts_rank(content_tsv, to_tsquery('simple', $3)) AS rank
-	FROM onemem.events
-	WHERE tenant_id = $1 AND user_id = $2
-	  AND content_tsv @@ to_tsquery('simple', $3)
-	  AND kind IN ('turn', 'note', 'decision')`
+	       (` + strings.Join(sum, " + ") + `) / (0.7::float8 + 0.3::float8 * len / avg_len) AS rank
+	  FROM hit, stat
+	 ORDER BY rank DESC, ts DESC
+	 LIMIT $4`
+}
 
 // RecallEvents runs the journal full-text source.
 func (s *Store) RecallEvents(ctx context.Context, scope domain.Scope, q domain.Query) ([]domain.EventHit, error) {
@@ -150,26 +185,23 @@ func (s *Store) RecallEvents(ctx context.Context, scope domain.Scope, q domain.Q
 	if limit > 100 {
 		limit = 100
 	}
-	tsQuery := fts.PGQuery(terms, q.Any)
+	args := []any{scope.TenantID, scope.UserID, fts.PGQuery(terms, q.Any), limit, scope.ScopeKey}
+	for _, term := range terms {
+		args = append(args, term)
+	}
 
 	var out []domain.EventHit
 	err := s.withTenant(ctx, scope, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, eventSelect+`
-			ORDER BY rank DESC, ts DESC
-			LIMIT $4`, scope.TenantID, scope.UserID, tsQuery, limit)
+		rows, err := tx.Query(ctx, rankedEvents(len(terms)), args...)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var (
-				h   domain.EventHit
-				raw float32
-			)
-			if err := rows.Scan(&h.ID, &h.SessionID, &h.Kind, &h.Ts, &h.Content, &raw); err != nil {
+			var h domain.EventHit
+			if err := rows.Scan(&h.ID, &h.SessionID, &h.Kind, &h.Ts, &h.Content, &h.Score); err != nil {
 				return err
 			}
-			h.Score = float64(raw)
 			out = append(out, h)
 		}
 		return rows.Err()
@@ -210,16 +242,4 @@ func (s *Store) RecentQueries(ctx context.Context, scope domain.Scope, excludeSe
 		return rows.Err()
 	})
 	return out, err
-}
-
-// WithSessionLock serializes compaction writes for one session across every hub
-// process that shares the database.
-func (s *Store) WithSessionLock(ctx context.Context, scope domain.Scope, sessionID string, fn func() error) error {
-	return s.withTenant(ctx, scope, func(tx pgx.Tx) error {
-		key := scope.TenantID + ": " + scope.UserID + ": " + sessionID
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key); err != nil {
-			return err
-		}
-		return fn()
-	})
 }

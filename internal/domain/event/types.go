@@ -60,7 +60,7 @@ const (
 	SourceFork    SessionSource = "fork"
 )
 
-// ZeroBranchID is the reserved branch id: P0 never branches.
+// ZeroBranchID is the reserved branch id: branches are not supported yet.
 const ZeroBranchID = "00000000-0000-0000-0000-000000000000"
 
 // Event is the v1 envelope. Pointer fields distinguish "absent" from a valid

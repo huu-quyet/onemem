@@ -90,7 +90,7 @@ func (c *chain) Close() error {
 }
 
 // New builds the configured driver chain. Redis is deliberately rejected in
-// P0: the adapter lands later, and a silent fallback would hide a config error.
+// The adapter does not exist yet, and a silent fallback would hide a config error.
 func New(driver, dir string) (Cache, error) {
 	switch driver {
 	case "", "none":
@@ -116,7 +116,7 @@ func New(driver, dir string) (Cache, error) {
 		}
 		return NewLRU(0), nil
 	case "redis":
-		return nil, fmt.Errorf("redis driver is not supported in P0 (use bbolt, lru or none)")
+		return nil, fmt.Errorf("redis driver is not supported (use bbolt, lru or none)")
 	default:
 		return nil, fmt.Errorf("unknown cache driver %q", driver)
 	}

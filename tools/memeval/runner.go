@@ -27,6 +27,7 @@ import (
 	"github.com/huu-quyet/onemem/internal/domain/tokens"
 	"github.com/huu-quyet/onemem/internal/platform/config"
 	"github.com/huu-quyet/onemem/internal/usecase/embedding"
+	"github.com/huu-quyet/onemem/internal/usecase/recall"
 	"github.com/huu-quyet/onemem/tools/memeval/loaders"
 	"github.com/jackc/pgx/v5"
 )
@@ -425,6 +426,17 @@ func (r *runner) measure(ctx context.Context, h *hub, inst loaders.Instance, gro
 				result.JudgeScored = true
 			}
 		}
+		if inst.Category == "knowledge-update" && !inst.Abstain && result.JudgeScored && score >= 0.5 {
+			free, err := r.judge.FreeOfOld(ctx, inst.Question, inst.Answer, resp.Context.Rendered)
+			switch {
+			case ctx.Err() != nil:
+				return instanceResult{}, ctx.Err()
+			case err != nil:
+				result.OldFreeFailed = true
+			default:
+				result.OldFree = &free
+			}
+		}
 	}
 	return result, nil
 }
@@ -504,8 +516,6 @@ func (r *runner) baseConfig() config.Config {
 		CacheDriver:     "none",
 		CacheDir:        filepath.Join(r.opt.WorkDir, "cache"),
 		MaxBodyBytes:    8 << 20,
-		LogLevel:        "error",
-		LogFormat:       "json",
 		ShutdownTimeout: 5 * time.Second,
 		Version:         "memeval",
 	}
@@ -522,7 +532,12 @@ func (r *runner) serve(ctx context.Context, cfg config.Config, st *postgres.Stor
 		st.Close()
 		return nil, fmt.Errorf("embedded auth: %w", err)
 	}
-	srv := httpserver.New(cfg, st, r.opt.Policy, version, authn, "memeval")
+	// Traces are on by default, so their cost belongs in the measured latency.
+	traces := recall.NewTraceLog(st, 24*time.Hour, nil)
+	traceCtx, stopTraces := context.WithCancel(context.WithoutCancel(ctx))
+	tracesDone := make(chan struct{})
+	go func() { defer close(tracesDone); _ = traces.Run(traceCtx) }()
+	srv := httpserver.New(cfg, st, r.opt.Policy, version, authn, "memeval").WithRecallTraces(traces)
 	if r.opt.Models.Embedder != nil {
 		srv.WithEmbedder(r.opt.Models.Embedder)
 	}
@@ -531,6 +546,8 @@ func (r *runner) serve(ctx context.Context, cfg config.Config, st *postgres.Stor
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
+		stopTraces()
+		<-tracesDone
 		st.Close()
 		return nil, fmt.Errorf("listen: %w", err)
 	}
@@ -554,6 +571,8 @@ func (r *runner) serve(ctx context.Context, cfg config.Config, st *postgres.Stor
 		if err := httpServer.Shutdown(shutdownCtx); err != nil {
 			errs = append(errs, err)
 		}
+		stopTraces()
+		<-tracesDone
 		st.Close()
 		if r.opt.Keep {
 			return joinErrors(errs)

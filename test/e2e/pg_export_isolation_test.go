@@ -36,7 +36,7 @@ func TestPGExportIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	admin, err := postgres.OpenAdmin(ctx, dsn)
 	if err != nil {
 		t.Fatalf("admin: %v", err)

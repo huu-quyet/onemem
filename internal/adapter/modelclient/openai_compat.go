@@ -24,6 +24,13 @@ const (
 	chatPath  = "/chat/completions"
 )
 
+// EmbedFormatBatch is the plain batch format of a self-hosted
+// sentence-transformers service: {"texts"} in, {"embeddings"} out, in order.
+const (
+	EmbedFormatBatch = "batch"
+	embedBatchPath   = "/embed-batch"
+)
+
 // Client is an OpenAI-compatible endpoint. It implements Embedder and Chatter;
 // providers that disagree with the wire format belong behind the same
 // interface, not inside callers.
@@ -64,7 +71,8 @@ func New(s Settings) (*Client, error) {
 		settings: s,
 		breaker:  newBreaker(s.CircuitFailures, s.CircuitCooldown),
 		http: &http.Client{
-			Timeout: s.Timeout,
+			Timeout:       s.Timeout,
+			CheckRedirect: refuseOtherHost,
 			Transport: &http.Transport{
 				Proxy:                 http.ProxyFromEnvironment,
 				MaxIdleConnsPerHost:   4,
@@ -177,12 +185,15 @@ func truncateRunes(s string, maxInputTokens int) string {
 }
 
 func (c *Client) embedBatch(ctx context.Context, batch []string) ([][]float32, error) {
+	if c.settings.Format == EmbedFormatBatch {
+		return c.embedPlainBatch(ctx, batch)
+	}
 	body := embedRequest{Model: c.settings.Model, Input: batch}
 	if c.settings.Dim > 0 && c.settings.SendDimensions {
 		body.Dimensions = c.settings.Dim
 	}
 	var resp embedResponse
-	if err := c.post(ctx, embedPath, body, &resp); err != nil {
+	if err := c.post(ctx, c.route(embedPath), body, &resp); err != nil {
 		return nil, err
 	}
 	if len(resp.Data) != len(batch) {
@@ -197,19 +208,62 @@ func (c *Client) embedBatch(ctx context.Context, batch []string) ([][]float32, e
 			// A repeated index would leave another input without a vector.
 			return nil, &llm.Error{Code: llm.CodeUnavailable, Message: fmt.Sprintf("embedding index %d returned twice", d.Index)}
 		}
-		vec := d.Embedding
-		if c.settings.Dim > 0 {
-			if len(vec) < c.settings.Dim {
-				return nil, &llm.Error{Code: llm.CodeDimMismatch, Message: fmt.Sprintf("model %s returned %d dimensions, index expects %d", c.settings.Model, len(vec), c.settings.Dim)}
-			}
-			vec = vec[:c.settings.Dim]
+		vec, err := c.fit(d.Embedding)
+		if err != nil {
+			return nil, err
 		}
-		if len(vec) == 0 {
-			return nil, &llm.Error{Code: llm.CodeUnavailable, Message: "empty embedding vector"}
-		}
-		out[d.Index] = normalize(vec)
+		out[d.Index] = vec
 	}
 	return out, nil
+}
+
+// embedPlainBatch speaks EmbedFormatBatch. The server names no model per
+// request, so the configured name only identifies the vectors in the index.
+func (c *Client) embedPlainBatch(ctx context.Context, batch []string) ([][]float32, error) {
+	body := struct {
+		Texts     []string `json:"texts"`
+		Normalize bool     `json:"normalize"`
+	}{batch, true}
+	var resp struct {
+		Embeddings [][]float32 `json:"embeddings"`
+	}
+	if err := c.post(ctx, c.route(embedBatchPath), body, &resp); err != nil {
+		return nil, err
+	}
+	if len(resp.Embeddings) != len(batch) {
+		return nil, &llm.Error{Code: llm.CodeUnavailable, Message: fmt.Sprintf("embedding response had %d vectors for %d inputs", len(resp.Embeddings), len(batch))}
+	}
+	out := make([][]float32, len(batch))
+	for i, v := range resp.Embeddings {
+		vec, err := c.fit(v)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = vec
+	}
+	return out, nil
+}
+
+// route is the configured path, or def.
+func (c *Client) route(def string) string {
+	if c.settings.Path == "" {
+		return def
+	}
+	return "/" + strings.TrimLeft(c.settings.Path, "/")
+}
+
+// fit cuts a vector to the width of the index and makes it a unit vector.
+func (c *Client) fit(vec []float32) ([]float32, error) {
+	if c.settings.Dim > 0 {
+		if len(vec) < c.settings.Dim {
+			return nil, &llm.Error{Code: llm.CodeDimMismatch, Message: fmt.Sprintf("model %s returned %d dimensions, index expects %d", c.settings.Model, len(vec), c.settings.Dim)}
+		}
+		vec = vec[:c.settings.Dim]
+	}
+	if len(vec) == 0 {
+		return nil, &llm.Error{Code: llm.CodeUnavailable, Message: "empty embedding vector"}
+	}
+	return normalize(vec), nil
 }
 
 // normalize returns the unit-length vector; callers rely on cosine being a dot
@@ -380,10 +434,7 @@ func (c *Client) postExtra(ctx context.Context, path string, body any, extra map
 	if err != nil {
 		return &llm.Error{Code: llm.CodeUnavailable, Message: "build request", Err: permanent(err)}
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.settings.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.settings.APIKey)
-	}
+	setHeaders(req, c.settings.APIKey, c.settings.AuthHeader, c.settings.Headers)
 
 	resp, err := c.http.Do(req)
 	if err != nil {

@@ -1,9 +1,11 @@
-package onemem
+package onemem_test
 
 import (
 	"context"
 	"strings"
 	"testing"
+
+	. "github.com/huu-quyet/onemem/pkg/onemem"
 )
 
 // TestRetainThenRecall is the minimal integration any agent needs: retain

@@ -25,13 +25,14 @@ class Recorded:
 class StubHub:
     url: str
     recorded: list[Recorded] = field(default_factory=list)
-    responses: dict[str, tuple[int, Any]] = field(default_factory=dict)
+    responses: dict[str, tuple[int, Any, dict[str, str]]] = field(default_factory=dict)
 
     def calls(self, path: str) -> list[Recorded]:
         return [r for r in self.recorded if r.path == path]
 
-    def respond(self, path: str, status: int, body: Any) -> None:
-        self.responses[path] = (status, body)
+    def respond(self, path: str, status: int, body: Any, headers: dict[str, str] | None = None) -> None:
+        """Answer ``path`` with JSON, or with the bytes given."""
+        self.responses[path] = (status, body, headers or {})
 
 
 def start_stub_hub() -> tuple[StubHub, ThreadingHTTPServer]:
@@ -61,9 +62,11 @@ def start_stub_hub() -> tuple[StubHub, ThreadingHTTPServer]:
                     body=body,
                 )
             )
-            status, payload = hub.responses.get(self.path.split("?")[0], (200, {"request_id": "req-1"}))
-            data = json.dumps(payload).encode()
+            status, payload, headers = hub.responses.get(self.path.split("?")[0], (200, {"request_id": "req-1"}, {}))
+            data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
             self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -73,7 +76,7 @@ def start_stub_hub() -> tuple[StubHub, ThreadingHTTPServer]:
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     host, port = server.server_address[:2]
     hub.url = f"http://{host}:{port}"

@@ -3,7 +3,11 @@ package recall
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
+	"runtime/debug"
 	"strconv"
+	"time"
 
 	"github.com/huu-quyet/onemem/internal/domain"
 	"github.com/huu-quyet/onemem/internal/domain/llm"
@@ -19,26 +23,24 @@ type Caches struct {
 	// Cold is C2: rendered skill, procedure and profile blocks.
 	Cold ColdCache
 	// Items is C3: the fused items of one exact query.
-	Items ItemCache
+	Items EpochCache
 	// Embeddings is C5: query vectors.
 	Embeddings EmbeddingCache
 	// Semantic is C6: longer-lived results, used only by tenants that opt in.
-	Semantic SemanticCache
+	Semantic EpochCache
 }
 
 type ColdCache interface {
 	Render(ctx context.Context, key string, render func(context.Context) ([]assemble.Block, error)) (blocks []assemble.Block, hit bool, err error)
 }
 
-type ItemCache interface {
-	Fetch(ctx context.Context, key string, epochHot int64, compute func(context.Context) ([]byte, error)) (payload []byte, hit bool, err error)
-}
-
 type EmbeddingCache interface {
 	Wrap(emb llm.Embedder, tenant string, indexVersion int64) llm.Embedder
 }
 
-type SemanticCache interface {
+// EpochCache holds payloads that are valid only in the hot epoch they were
+// computed in.
+type EpochCache interface {
 	Get(ctx context.Context, key string, epochHot int64) ([]byte, bool)
 	Put(ctx context.Context, key string, epochHot int64, payload []byte)
 }
@@ -48,6 +50,9 @@ type SemanticCache interface {
 type fusedItems struct {
 	Items    []Item   `json:"items"`
 	Degraded []string `json:"degraded,omitempty"`
+	// transient marks a result that lacks a source which may be back a moment
+	// later. It answers this request and is not cached.
+	transient bool
 }
 
 // layer names the cache that answered; empty means retrieval ran.
@@ -91,70 +96,116 @@ func (s *Service) observeHit(from layer) {
 // the caller sent, so a hit never pays for a rewrite.
 func (s *Service) items(ctx context.Context, snap snapshot, p plan) (fusedItems, layer, error) {
 	scope := snap.scope
-	hash := queryHash(p.query.Text, scope, snap.indexVersion)
-	semantic := s.semanticOn(snap.policy.Policy)
-	semanticKey := domain.SemanticCacheKey(scope, hash, snap.indexVersion, p.filters, snap.policy.Version)
-	if semantic {
-		if payload, ok := s.Caches.Semantic.Get(ctx, semanticKey, snap.epochHot); ok {
-			var got fusedItems
-			if json.Unmarshal(payload, &got) == nil {
-				return got, layerSemantic, nil
-			}
+	hash, filters := queryHash(p.query.Text), p.filters
+	if p.query.Journal() {
+		// A new turn moves no epoch, yet it can be the answer.
+		filters += ";j=" + strconv.FormatInt(snap.journal, 10)
+	}
+	key := domain.RetrievalCacheKey(scope, hash, snap.indexVersion, filters, snap.policy.Version)
+	semanticKey := domain.SemanticCacheKey(scope, hash, snap.indexVersion, filters, snap.policy.Version)
+	var short, long EpochCache
+	if snap.versioned {
+		short = s.Caches.Items
+		if s.semanticOn(snap.policy.Policy) {
+			long = s.Caches.Semantic
 		}
 	}
-
-	key := domain.RetrievalCacheKey(scope, hash, snap.indexVersion, p.filters, snap.policy.Version)
-	payload, hit, err := s.fetch(ctx, key, snap.epochHot, func(ctx context.Context) ([]byte, error) {
-		got, err := s.retrieve(ctx, snap, p)
-		if err != nil {
-			return nil, err
+	if got, ok := cachedItems(ctx, long, semanticKey, snap.epochHot); ok {
+		return got, layerSemantic, nil
+	}
+	if got, ok := cachedItems(ctx, short, key, snap.epochHot); ok {
+		return got, layerItems, nil
+	}
+	compute := func(ctx context.Context) (fusedItems, error) {
+		// The computation this request just missed may have ended since.
+		if got, ok := cachedItems(ctx, short, key, snap.epochHot); ok {
+			return got, nil
 		}
-		return json.Marshal(got)
-	})
+		got, err := s.retrieve(ctx, snap, p)
+		if err == nil {
+			storeItems(ctx, short, key, snap.epochHot, got)
+		}
+		return got, err
+	}
+	var got fusedItems
+	var err error
+	if snap.versioned {
+		// The epoch is part of the flight key: a request that saw a newer write
+		// must not join a computation started before it.
+		got, err = s.shared(ctx, key+"\x00e:"+strconv.FormatInt(snap.epochHot, 10), compute)
+	} else {
+		got, err = compute(ctx)
+	}
 	if err != nil {
 		return fusedItems{}, "", err
 	}
-	var got fusedItems
-	if err := json.Unmarshal(payload, &got); err != nil {
-		return fusedItems{}, "", err
-	}
-	if hit {
-		return got, layerItems, nil
-	}
-	if semantic {
-		s.Caches.Semantic.Put(ctx, semanticKey, snap.epochHot, payload)
-	}
+	storeItems(ctx, long, semanticKey, snap.epochHot, got)
 	return got, "", nil
 }
 
-// fetch goes through C3. Without it, identical requests in flight still share
-// one computation, so a burst does not serialize on the store. The epoch is part
-// of the flight key: a request that saw a newer write must not join a
-// computation started before it.
-func (s *Service) fetch(ctx context.Context, key string, epochHot int64, compute func(context.Context) ([]byte, error)) ([]byte, bool, error) {
-	if s.Caches.Items != nil {
-		return s.Caches.Items.Fetch(ctx, key, epochHot, compute)
+func cachedItems(ctx context.Context, c EpochCache, key string, epochHot int64) (fusedItems, bool) {
+	var got fusedItems
+	if c == nil {
+		return got, false
 	}
-	v, err, _ := s.flights.Do(key+"\x00e:"+strconv.FormatInt(epochHot, 10), func() (any, error) {
-		return compute(ctx)
+	payload, ok := c.Get(ctx, key, epochHot)
+	if !ok || json.Unmarshal(payload, &got) != nil {
+		return fusedItems{}, false
+	}
+	return got, true
+}
+
+func storeItems(ctx context.Context, c EpochCache, key string, epochHot int64, got fusedItems) {
+	if c == nil || got.transient {
+		return
+	}
+	if payload, err := json.Marshal(got); err == nil {
+		c.Put(ctx, key, epochHot, payload)
+	}
+}
+
+// sharedLimit bounds a computation that outlives the request that started it.
+const sharedLimit = 30 * time.Second
+
+// shared lets identical requests in flight wait for one computation. It does not
+// end with the request that started it, because others may be waiting; each of
+// them still leaves when its own context ends.
+func (s *Service) shared(ctx context.Context, key string, compute func(context.Context) (fusedItems, error)) (fusedItems, error) {
+	flight := s.flights.DoChan(key, func() (res any, err error) {
+		// singleflight raises a panic in a goroutine of its own, where no
+		// handler could recover it.
+		defer func() {
+			if p := recover(); p != nil {
+				slog.Error("recall panicked", "panic", p, "stack", string(debug.Stack()))
+				err = errors.New("recall: internal error")
+			}
+		}()
+		work, cancel := context.WithTimeout(context.WithoutCancel(ctx), sharedLimit)
+		defer cancel()
+		return compute(work)
 	})
-	if err != nil {
-		return nil, false, err
+	select {
+	case <-ctx.Done():
+		return fusedItems{}, ctx.Err()
+	case res := <-flight:
+		if res.Err != nil {
+			return fusedItems{}, res.Err
+		}
+		return res.Val.(fusedItems), nil
 	}
-	payload, _ := v.([]byte)
-	return payload, false, nil
 }
 
 // retrieve runs the retrieval pipeline. It only runs on a cache miss, so a
 // cached answer never charges the rewrite budget.
 func (s *Service) retrieve(ctx context.Context, snap snapshot, p plan) (fusedItems, error) {
 	var got fusedItems
-	if !p.facts {
+	if !p.stored {
 		return got, nil
 	}
 	q := p.query
+	var rewriteCode string
 	if s.Rewriter != nil {
-		q.Text = s.Rewriter.Rewrite(ctx, snap.scope.TenantID, q.Text, snap.policy.Policy.Retrieval.Rewrite)
+		q.Text, rewriteCode = s.Rewriter.Rewrite(ctx, snap.scope.TenantID, q.Text, snap.policy.Policy.Retrieval.Rewrite)
 	}
 	retriever := s.Retriever
 	retriever.Embedder = snap.embedder
@@ -162,11 +213,15 @@ func (s *Service) retrieve(ctx context.Context, snap snapshot, p plan) (fusedIte
 	if err != nil {
 		return got, err
 	}
-	got.Degraded = res.Degraded
+	got.Degraded, got.transient = res.Degraded, res.Transient
+	if rewriteCode != "" {
+		got.Degraded, got.transient = append(got.Degraded, rewriteCode), true
+	}
 	for _, it := range res.Items {
 		got.Items = append(got.Items, Item{
 			ID: it.ID, Kind: it.Kind, Content: it.Content, Score: it.Score, Confidence: it.Confidence,
 			ValidFrom: it.ValidFrom, ValidTo: it.ValidTo, EventIDs: it.Provenance, Tokens: tokens.Estimate(it.Content),
+			Status: it.Status, Sources: it.Sources,
 		})
 	}
 	return got, nil

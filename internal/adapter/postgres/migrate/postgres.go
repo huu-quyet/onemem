@@ -2,9 +2,11 @@ package migrate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type pgDB struct{ conn *pgx.Conn }
@@ -60,6 +62,10 @@ func (d *pgDB) Apply(ctx context.Context, f File) error {
 	defer tx.Rollback(ctx)
 
 	if _, err := tx.Exec(ctx, f.Body); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Hint != "" {
+			return fmt.Errorf("%w. %s", err, pgErr.Hint)
+		}
 		return err
 	}
 	if _, err := tx.Exec(ctx,

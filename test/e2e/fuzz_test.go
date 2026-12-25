@@ -129,7 +129,7 @@ func mustJSON(tb testing.TB, v any) []byte {
 // client error or success, never a 5xx or a panic.
 func FuzzIngestEventsBody(f *testing.F) {
 	s := newFuzzServer(f)
-	if names, err := filepath.Glob(filepath.Join("..", "..", "docs", "fixtures", "event-*.json")); err == nil {
+	if names, err := filepath.Glob(filepath.Join("..", "..", "api", "fixtures", "event-*.json")); err == nil {
 		for _, n := range names {
 			if raw, err := os.ReadFile(n); err == nil {
 				f.Add([]byte(`{"events":[` + string(raw) + `]}`))

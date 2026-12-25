@@ -19,8 +19,8 @@ import (
 const EmbeddingTTL = 24 * time.Hour
 
 // EmbeddingCache is C5 on the recall path: query vectors keyed by tenant,
-// model, width, role, prefix version, index version and the input hash
-// (context-pipeline.md §4). A hit skips the provider round trip, which is the
+// model, width, role, prefix version, index version and the input hash.
+// A hit skips the provider round trip, which is the
 // most expensive part of a cache-cold recall.
 type EmbeddingCache struct {
 	cache Cache

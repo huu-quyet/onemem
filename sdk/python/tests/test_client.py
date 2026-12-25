@@ -4,7 +4,7 @@ import pytest
 
 import onemem
 from onemem import APIError, Client, ForgetSelector, code_of
-from onemem.events import session_start, tool_call, tool_result, turn
+from onemem.events import lesson, session_start, tool_call, tool_result, turn
 
 
 def test_remember_sends_bearer_token_and_events(hub):
@@ -76,13 +76,27 @@ def test_forget_defaults_to_dry_run(hub):
     assert isinstance(result.tombstones, int)
 
 
+@pytest.mark.parametrize(
+    "selector",
+    [{"event_ids": ["e"]}, {"fact_ids": ["f"]}, {"session_id": "s"}, {"query": "q"}, {"before": "2026-01-01T00:00:00Z"}],
+)
+def test_forget_previews_every_selector_unless_dry_run_is_false(hub, selector):
+    hub.respond("/v1/forget", 200, {"receipt_id": "r", "tombstones": 0, "facts_closed": 1, "candidates": 3, "dry_run": True})
+    client = Client(hub.url, token="t")
+    result = client.forget(**selector)
+    client.forget(**selector, dry_run=None)
+    client.forget(**selector, dry_run=False)
+    assert [r.body["dry_run"] for r in hub.calls("/v1/forget")] == [True, True, False]
+    assert result.dry_run is True and result.candidates == 3
+
+
 def test_forget_requires_a_selector(hub):
     with pytest.raises(ValueError):
         Client(hub.url, token="t").forget()
 
 
 def test_compact_and_profile(hub):
-    hub.respond("/v1/compact", 200, {"summary": True, "generation": 2, "tokens": 120,
+    hub.respond("/v1/compact", 200, {"summary": "we chose PostgreSQL", "generation": 2, "degraded": ["summary_timeout"], "tokens": 120,
                                     "strategy": "host", "event_range": {"from_seq": 1, "to_seq": 8}})
     hub.respond("/v1/profile", 200, {"profile": {"id": "p1", "version": 3, "content": {"lang": "go"},
                                                 "rendered": "profile text", "token_count": 20,
@@ -90,6 +104,8 @@ def test_compact_and_profile(hub):
     client = Client(hub.url, token="t")
     compacted = client.compact("s-1", target_tokens=120, mode="summary")
     assert compacted.generation == 2
+    assert compacted.summary == "we chose PostgreSQL" and compacted.degraded == ["summary_timeout"]
+    assert compacted.job_id is None
     assert compacted.event_range.to_seq == 8
 
     profile = client.profile()
@@ -121,6 +137,14 @@ def test_tool_events_round_trip():
     assert body["caused_by"] == call.event_id
 
 
+def test_lesson_is_a_note_with_a_guard():
+    body = lesson("s-1", "import failed", mistake="no quota", guard="check the quota").to_dict()
+    assert body["kind"] == "note"
+    assert body["extra"]["x-exp.lesson"] == {"mistake": "no quota", "guard": "check the quota"}
+    with pytest.raises(ValueError):
+        lesson("s-1", "import failed")
+
+
 def test_turn_rejects_unknown_role():
     with pytest.raises(ValueError):
         turn("s-1", "system", "x")
@@ -148,4 +172,6 @@ def test_bound_client_retain_stamps_agent_and_redacts(hub):
                           user_id="0190f3a2-7c4e-7b21-9d3a-5f6e7a8b9c02", agent_id="my-agent", redact=["email"])
     client.retain("mail dev@example.com")
     body = hub.calls("/v1/memories")[0].body
-    assert body == {"content": "mail [redacted:email]", "agent_id": "my-agent"}
+    (message,) = body["messages"]
+    assert (message["role"], message["content"]) == ("user", "mail [redacted:email]")
+    assert body["agent_id"] == "my-agent" and "content" not in body

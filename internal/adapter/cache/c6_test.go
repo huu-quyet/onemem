@@ -93,23 +93,6 @@ func TestSemanticCacheUsesThirtyMinuteTTL(t *testing.T) {
 	}
 }
 
-func TestSemanticCacheFetchCoalesces(t *testing.T) {
-	c := NewSemanticCache(newRecordingCache())
-	ctx := context.Background()
-	key := semanticKey("alice")
-	calls := 0
-	fn := func(context.Context) ([]byte, error) {
-		calls++
-		return []byte(`{"items":[1]}`), nil
-	}
-	if _, hit, err := c.Fetch(ctx, key, 1, fn); err != nil || hit || calls != 1 {
-		t.Fatalf("first fetch hit=%v calls=%d err=%v", hit, calls, err)
-	}
-	if _, hit, err := c.Fetch(ctx, key, 1, fn); err != nil || !hit || calls != 1 {
-		t.Fatalf("second fetch hit=%v calls=%d err=%v", hit, calls, err)
-	}
-}
-
 func TestSemanticCacheForgetPrefixEvictsOnlyThatUser(t *testing.T) {
 	backend := NewLRU(64)
 	c := NewSemanticCache(backend)

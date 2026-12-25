@@ -246,7 +246,7 @@ func RunMemoryLifecycle(t *testing.T, open Factory) {
 		if _, err := st.EnqueueJob(ctx, scope, domain.JobInput{Kind: "extract", Trigger: "turn", SessionID: sess, WindowStart: t0.Add(2 * time.Second), WindowEnd: t0.Add(2 * time.Second)}); err != nil {
 			t.Fatalf("enqueue mid-job: %v", err)
 		}
-		if err := st.FinishJob(ctx, scope, first, "done", nil, ""); err != nil {
+		if err := st.FinishJob(ctx, scope, first, "storetest", "done", nil, ""); err != nil {
 			t.Fatalf("finish: %v", err)
 		}
 		claims, err := st.ClaimJobs(ctx, "storetest", "extract", 10, time.Minute)
@@ -268,10 +268,10 @@ func RunMemoryLifecycle(t *testing.T, open Factory) {
 		}
 
 		// A failed job is retried after its backoff, not before.
-		if err := st.RetryJob(ctx, scope, follow.ID, time.Now().Add(time.Hour), map[string]any{"turns": 1}, "model timeout"); err != nil {
+		if err := st.RetryJob(ctx, scope, follow.ID, "storetest", time.Now().Add(time.Hour), map[string]any{"turns": 1}, "model timeout"); err != nil {
 			t.Fatalf("retry: %v", err)
 		}
-		if err := st.RetryJob(ctx, scope, follow.ID, time.Now(), nil, "again"); !errors.Is(err, domain.ErrNotFound) {
+		if err := st.RetryJob(ctx, scope, follow.ID, "storetest", time.Now(), nil, "again"); !errors.Is(err, domain.ErrNotFound) {
 			t.Fatalf("retrying a queued job = %v, want ErrNotFound", err)
 		}
 		if claimJob(t, ctx, st, follow.ID, time.Minute) {
@@ -293,15 +293,25 @@ func RunMemoryLifecycle(t *testing.T, open Factory) {
 			t.Fatalf("enqueue: %v", err)
 		}
 		for attempt := 1; attempt <= domain.MaxJobAttempts; attempt++ {
-			if !claimJob(t, ctx, st, id, time.Second) {
-				t.Fatalf("attempt %d: job not claimed", attempt)
+			// The lease ends by the clock of the database, which a virtual machine may
+			// set back while the test sleeps, so wait for the claim and not for a time.
+			deadline := time.Now().Add(15 * time.Second)
+			for !claimJob(t, ctx, st, id, time.Second) {
+				if time.Now().After(deadline) {
+					t.Fatalf("attempt %d: job not claimed", attempt)
+				}
+				time.Sleep(250 * time.Millisecond)
 			}
-			time.Sleep(2 * time.Second) // let the 1s lease expire with margin
 		}
-		if claimJob(t, ctx, st, id, time.Second) {
-			t.Fatal("a job was leased past the attempts cap")
+		var job domain.Job
+		for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(250 * time.Millisecond) {
+			if claimJob(t, ctx, st, id, time.Second) {
+				t.Fatal("a job was leased past the attempts cap")
+			}
+			if job, err = st.Job(ctx, scope, id); err != nil || job.Status == "failed" || time.Now().After(deadline) {
+				break
+			}
 		}
-		job, err := st.Job(ctx, scope, id)
 		if err != nil || job.Status != "failed" || job.Attempts != domain.MaxJobAttempts {
 			t.Fatalf("exhausted job = %+v, %v; want failed after %d attempts", job, err, domain.MaxJobAttempts)
 		}

@@ -1,5 +1,5 @@
 // Package conformance holds the field-level OpenAPI drift test: it compares
-// docs/openapi.yaml with the Go structs the hub decodes requests into and
+// api/openapi.yaml with the Go structs the hub decodes requests into and
 // encodes responses from. Any client, in any language or framework, codes
 // against that document, so drift there breaks every integration at once.
 package conformance

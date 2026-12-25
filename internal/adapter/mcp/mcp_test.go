@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,6 +27,14 @@ type stubBackend struct {
 	forgetReqs []onemem.ForgetRequest
 	recall     onemem.RecallResponse
 	err        error
+	feedback   onemem.FeedbackRequest
+	// forgetEmpty models a selector that matches nothing.
+	forgetEmpty bool
+}
+
+func (b *stubBackend) Feedback(_ context.Context, req onemem.FeedbackRequest) error {
+	b.feedback = req
+	return b.err
 }
 
 func (b *stubBackend) Remember(_ context.Context, evs []onemem.Event) (onemem.Receipt, error) {
@@ -51,6 +60,9 @@ func (b *stubBackend) Forget(_ context.Context, req onemem.ForgetRequest) (oneme
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.forgetReqs = append(b.forgetReqs, req)
+	if b.forgetEmpty {
+		return onemem.ForgetResult{ReceiptID: "receipt-1"}, nil
+	}
 	return onemem.ForgetResult{ReceiptID: "receipt-1", Tombstones: 2, FactsClosed: 1}, nil
 }
 
@@ -186,18 +198,16 @@ func TestDecisionNeedsHostConfirmation(t *testing.T) {
 	be := &stubBackend{}
 	session := connect(t, be, nil)
 
-	// The host cannot put the question to a user, so the tool call fails and
-	// nothing is stored: a model cannot accept a decision on its own.
-	if err := callError(t, session, "decision", map[string]any{"statement": "use sqlite by default", "confirm": true}); err == nil {
-		t.Fatal("confirmation was skipped on a host that cannot ask")
-	}
-	if n := len(be.recorded()); n != 0 {
-		t.Fatalf("failed confirmation still wrote %d events", n)
+	// The host cannot put the question to a user. The decision is kept and says so:
+	// a model cannot accept one on its own.
+	var out decideOut
+	call(t, session, "decide", map[string]any{"statement": "use sqlite by default", "confirm": true}, &out)
+	if out.Status != decisionProposed || !strings.Contains(out.Message, "cannot") {
+		t.Fatalf("unconfirmed decision: %+v", out)
 	}
 
 	// Without confirm the decision is stored, as proposed.
-	var out decisionOut
-	call(t, session, "decision", map[string]any{"statement": "use sqlite by default"}, &out)
+	call(t, session, "decide", map[string]any{"statement": "use sqlite by default"}, &out)
 	if out.Status != decisionProposed {
 		t.Fatalf("decision status = %q, want proposed", out.Status)
 	}
@@ -214,8 +224,8 @@ func TestDecisionAcceptedOnlyOnHumanConfirm(t *testing.T) {
 		return &mcpsdk.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
 	})
 
-	var out decisionOut
-	call(t, session, "decision", map[string]any{"statement": "use sqlite by default", "confirm": true}, &out)
+	var out decideOut
+	call(t, session, "decide", map[string]any{"statement": "use sqlite by default", "confirm": true}, &out)
 	if !answered {
 		t.Fatal("the host was never asked to confirm")
 	}
@@ -229,8 +239,8 @@ func TestDecisionDeclinedStaysProposed(t *testing.T) {
 	session := connect(t, be, func(context.Context, *mcpsdk.ElicitRequest) (*mcpsdk.ElicitResult, error) {
 		return &mcpsdk.ElicitResult{Action: "accept", Content: map[string]any{"confirm": false}}, nil
 	})
-	var out decisionOut
-	call(t, session, "decision", map[string]any{"statement": "use postgres by default", "confirm": true}, &out)
+	var out decideOut
+	call(t, session, "decide", map[string]any{"statement": "use postgres by default", "confirm": true}, &out)
 	if out.Status != decisionProposed {
 		t.Fatalf("declined decision status = %q, want proposed", out.Status)
 	}
@@ -246,7 +256,7 @@ func TestForgetDefaultsToDryRun(t *testing.T) {
 		t.Fatalf("forget without confirm was not a dry run: %+v", out)
 	}
 	reqs := be.forgets()
-	if len(reqs) != 1 || !reqs[0].DryRun {
+	if len(reqs) != 1 || reqs[0].DryRun == nil || !*reqs[0].DryRun {
 		t.Fatalf("backend saw %+v, want a dry run", reqs)
 	}
 }
@@ -255,11 +265,13 @@ func TestForgetNeedsHostConfirmation(t *testing.T) {
 	be := &stubBackend{}
 	session := connect(t, be, nil)
 
-	if err := callError(t, session, "forget", map[string]any{"fact_ids": []string{"fact-1"}, "confirm": true}); err == nil {
-		t.Fatal("a real forget ran on a host that cannot ask the user")
+	var out forgetOut
+	call(t, session, "forget", map[string]any{"fact_ids": []string{"fact-1"}, "confirm": true}, &out)
+	if !out.DryRun || out.Confirmed || !strings.Contains(out.Message, "nothing was removed") {
+		t.Fatalf("a host that cannot ask the user got %+v", out)
 	}
-	if n := len(be.forgets()); n != 0 {
-		t.Fatalf("backend saw %d forget requests, want none", n)
+	if reqs := be.forgets(); len(reqs) != 1 || !*reqs[0].DryRun {
+		t.Fatalf("backend saw %+v, want one dry run", reqs)
 	}
 }
 func TestForgetRunsAfterHumanConfirm(t *testing.T) {
@@ -274,7 +286,7 @@ func TestForgetRunsAfterHumanConfirm(t *testing.T) {
 		t.Fatalf("confirmed forget was not applied: %+v", out)
 	}
 	reqs := be.forgets()
-	if len(reqs) != 1 || reqs[0].DryRun || reqs[0].Reason != "user asked" {
+	if len(reqs) != 1 || reqs[0].DryRun == nil || *reqs[0].DryRun || reqs[0].Reason != "user asked" {
 		t.Fatalf("backend saw %+v, want a real forget", reqs)
 	}
 }
@@ -304,13 +316,13 @@ func TestInjectedRecallTextCannotForget(t *testing.T) {
 		t.Fatalf("recall forgot %d selectors", n)
 	}
 
-	// Even an explicit, model-authored confirmation request fails without a
-	// human: the injection cannot turn itself into a deletion.
-	if err := callError(t, session, "forget", map[string]any{"fact_ids": []string{"f1"}, "confirm": true}); err == nil {
-		t.Fatal("injected text caused a real forget")
-	}
-	if n := len(be.forgets()); n != 0 {
-		t.Fatalf("backend saw %+v", be.forgets())
+	// Even an explicit, model-authored confirmation request stays a dry run without
+	// a human: the injection cannot turn itself into a deletion.
+	call(t, session, "forget", map[string]any{"fact_ids": []string{"f1"}, "confirm": true}, nil)
+	for _, req := range be.forgets() {
+		if req.DryRun == nil || !*req.DryRun {
+			t.Fatalf("injected text caused a real forget: %+v", req)
+		}
 	}
 }
 func TestToolsAreListed(t *testing.T) {
@@ -321,7 +333,7 @@ func TestToolsAreListed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list tools: %v", err)
 	}
-	want := map[string]bool{"retain": false, "note": false, "decision": false, "recall": false, "forget": false}
+	want := map[string]bool{"retain": false, "note": false, "decide": false, "recall": false, "forget": false, "feedback": false}
 	for _, tool := range res.Tools {
 		if _, ok := want[tool.Name]; ok {
 			want[tool.Name] = true
@@ -334,11 +346,28 @@ func TestToolsAreListed(t *testing.T) {
 	}
 }
 
-// callError invokes a tool and returns the error the client saw.
-func callError(t *testing.T, session *mcpsdk.ClientSession, name string, args any) error {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_, err := session.CallTool(ctx, &mcpsdk.CallToolParams{Name: name, Arguments: args})
-	return err
+func TestForgetSaysWhenNothingMatched(t *testing.T) {
+	be := &stubBackend{forgetEmpty: true}
+	session := connect(t, be, func(context.Context, *mcpsdk.ElicitRequest) (*mcpsdk.ElicitResult, error) {
+		return &mcpsdk.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+	})
+	var out forgetOut
+	call(t, session, "forget", map[string]any{"session_id": "chat-1", "confirm": true}, &out)
+	if !strings.HasPrefix(out.Message, "nothing matched") {
+		t.Fatalf("a forget without a match reports %+v", out)
+	}
+	// The name stands for the session that retain writes under it.
+	want := event.HostSessionID(testTenant, testUser, "test", "chat-1")
+	if got := be.forgets()[0].Selector.SessionID; got != want {
+		t.Fatalf("session = %q, want %q", got, want)
+	}
+}
+
+func TestRecallTellsProposalsApart(t *testing.T) {
+	be := &stubBackend{recall: onemem.RecallResponse{Items: []onemem.RecallItem{{ID: "d1", Kind: "decision", Status: decisionProposed}}}}
+	var out recallOut
+	call(t, connect(t, be, nil), "recall", map[string]any{"query": "x"}, &out)
+	if len(out.Items) != 1 || out.Items[0].Status != decisionProposed {
+		t.Fatalf("items = %+v", out.Items)
+	}
 }

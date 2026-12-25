@@ -9,6 +9,7 @@ thread ids, because they share one database.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import subprocess
@@ -22,6 +23,8 @@ from onemem import (
     EMBEDDED_TENANT_ID,
     EMBEDDED_USER_ID,
     APIError,
+    AsyncClient,
+    BackgroundWriter,
     OneMem,
     code_of,
     is_not_found,
@@ -143,5 +146,72 @@ def test_retain_lands_in_the_sdk_session_and_is_recalled(hub):
     # The hub derives the same session UUID the SDK computes for this agent.
     assert receipt.session_id == session_uuid(EMBEDDED_TENANT_ID, EMBEDDED_USER_ID, hub.client.identity.agent_id, THREAD_RETAIN)
     assert len(receipt.accepted) == 2
-    hits = hub.client.recall("billing Fridays", session_id=THREAD_RETAIN)
+    hits = hub.client.recall("billing Fridays", session_id=THREAD_RETAIN, turn_id="t-1", run_id="r-1")
     assert any("Fridays" in item.content for item in hits.items)
+
+
+def test_habits_count_turns_and_reach_the_context(hub):
+    kind = f"collaborator_{RUN}"
+    lan = {"kind": kind, "type": "user", "id": "42", "name": "Lan"}
+    for turn_id in ("h-1", "h-1", "h-2"):  # h-1 is retried
+        hub.client.retain("please follow up", session_id=f"thread-habit-{RUN}", turn_id=turn_id, entities=[lan])
+    (habit,) = hub.client.habits(kind=kind)
+    assert (habit.id, habit.name, habit.count) == ("42", "Lan", 2)
+    assert hub.client.habits(kind=kind, min_count=3) == []
+    result = hub.client.recall("who helps?", kinds=["habit"], include_context=True)
+    assert "Lan" in result.context.rendered
+
+
+def test_feedback_names_the_recall_and_its_items(hub):
+    hub.client.retain("the archive bucket lives in Hanoi", session_id=f"thread-feedback-{RUN}")
+    result = hub.client.recall("archive bucket Hanoi")
+    hub.client.feedback(result.trace_id, "useful", item_ids=[result.items[0].id])
+    hub.client.feedback(result.trace_id, "irrelevant")
+    with pytest.raises(APIError):
+        hub.client.feedback(result.trace_id, "useful", item_ids=["not-returned"])
+
+
+def test_async_client_and_background_writer_against_the_hub(hub):
+    async def run():
+        async with AsyncClient(hub.url) as client:
+            writer = BackgroundWriter(client)
+            assert writer.retain("the invoice service is written in Kotlin", session_id=f"thread-async-{RUN}")
+            assert await asyncio.to_thread(writer.close)
+            result = await client.recall("invoice Kotlin")
+            assert any("Kotlin" in item.content for item in result.items)
+            # An embedded hub has no service principal, so it refuses to act for a user.
+            with pytest.raises(APIError) as info:
+                await client.for_user("42").recall("invoice")
+            assert code_of(info.value) == "insufficient_scope"
+
+    asyncio.run(run())
+
+
+def test_the_quick_start_of_the_readme_runs(hub, capsys):
+    readme = (REPO / "sdk/python/README.md").read_text(encoding="utf-8")
+    code = readme.split("## Client", 1)[1].split("```python\n", 1)[1].split("```", 1)[0]
+    for placeholder, value in {
+        "http://127.0.0.1:8080": hub.url,
+        "om_...": "",
+        "<tenant uuid>": EMBEDDED_TENANT_ID,
+        "<user uuid>": EMBEDDED_USER_ID,
+        '"s-1"': f'"readme-{RUN}"',
+    }.items():
+        assert placeholder in code
+        code = code.replace(placeholder, value)
+    exec(compile(code, "README.md", "exec"), {})
+    assert "we deploy on Fridays" in capsys.readouterr().out
+
+
+def test_agents_that_share_a_uuid_thread_do_not_conflict(hub):
+    pytest.importorskip("langchain")
+    from onemem.langchain import OneMemMiddleware
+
+    thread = str(uuid.uuid4())
+    sessions = set()
+    for agent_id in ("planner", "writer"):
+        memory = OneMemMiddleware(hub.client, agent_id=agent_id, single_user=True)
+        receipt = hub.client.retain("hello", agent_id=agent_id, session_id=memory._session(thread))
+        assert receipt.accepted
+        sessions.add(receipt.session_id)
+    assert len(sessions) == 2

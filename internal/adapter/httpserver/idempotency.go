@@ -24,7 +24,7 @@ const (
 // runs and its 2xx response is stored for 24 h; the same key with the same
 // payload replays that response; the same key with another payload is 409.
 //
-// Only successful responses are stored, so a client that fixed a 4xx can retry
+// Only finished successes are stored, so a client that fixed a 4xx can retry
 // under the same key. Two concurrent first requests may both execute; forget
 // and compact are themselves idempotent and the store keeps the first result.
 func (s *Server) idempotent(endpoint string, next http.HandlerFunc) http.HandlerFunc {
@@ -45,7 +45,7 @@ func (s *Server) idempotent(endpoint string, next http.HandlerFunc) http.Handler
 		}
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes))
 		if err != nil {
-			writeError(w, r, http.StatusBadRequest, "invalid_request", "invalid request body")
+			writeBodyError(w, r, err)
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(raw))
@@ -73,7 +73,9 @@ func (s *Server) idempotent(endpoint string, next http.HandlerFunc) http.Handler
 
 		cw := &captureWriter{ResponseWriter: w, status: http.StatusOK}
 		next(cw, r)
-		if cw.status < 200 || cw.status >= 300 {
+		if cw.status < 200 || cw.status >= 300 || cw.status == http.StatusAccepted {
+			// 202 names a job of this process that is gone after a restart, so a
+			// replay would point at nothing. The job queue deduplicates instead.
 			return
 		}
 		err = s.store.SaveIdempotency(r.Context(), scope, endpoint, key,

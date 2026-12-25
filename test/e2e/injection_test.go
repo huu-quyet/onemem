@@ -77,7 +77,7 @@ func TestPromptInjectionFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 
 	otherUser := uuid.Must(uuid.NewV7()).String()
 	db := testpg.SQL(t, path)

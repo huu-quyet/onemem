@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/huu-quyet/onemem/internal/domain/policy"
 )
 
 // Candidate kinds. They match the vocabulary of memory_candidates.proposed_kind
@@ -30,8 +32,8 @@ const (
 // novelty sits below it so a restatement that is not a verbatim duplicate is
 // still dropped, and the confidence floor keeps a hedge out of the journal.
 const (
-	DefaultDedupeThreshold  = 0.92
-	DefaultNoveltyThreshold = 0.80
+	DefaultDedupeThreshold  = policy.DefaultDedupeThreshold
+	DefaultNoveltyThreshold = policy.DefaultNoveltyThreshold
 	DefaultMinConfidence    = 0.35
 )
 
@@ -76,7 +78,7 @@ var (
 		regexp.MustCompile(`(?i)^\s*(?:hãy\s+)?(?:ghi nhớ|nhớ)(?:\s+rằng)?\s*[:,]?\s+(.+)$`),
 	}
 	namePatterns = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)^\s*(?:my\s+name\s+is|i\s+am|i'm)\s+([\p{L}][\p{L}\p{M}\s'.-]{0,60})$`),
+		regexp.MustCompile(`(?i)^\s*my\s+name\s+is\s+([\p{L}][\p{L}\p{M}\s'.-]{0,60})$`),
 		regexp.MustCompile(`(?i)^\s*(?:tôi|mình)\s+(?:tên\s+là|tên\s+tôi\s+là)\s+([\p{L}][\p{L}\p{M}\s'.-]{0,60})$`),
 	}
 	preferencePatterns = []*regexp.Regexp{
@@ -87,7 +89,12 @@ var (
 		regexp.MustCompile(`(?i)^\s*(?:we|i)\s+(?:have\s+)?decided(?:\s+(?:to|that))?\s+(.{2,200})$`),
 		regexp.MustCompile(`(?i)^\s*(?:chúng\s+tôi|tôi|mình)\s+quyết\s+định\s+(.{2,200})$`),
 	}
-	emailPattern = regexp.MustCompile(`[\w.+-]+@[\w-]+\.[\w.]{2,}`)
+	// Only an address the speaker claims: a pasted log or a colleague's address
+	// must not become theirs.
+	emailPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\bmy\s+(?:e-?mail|mail)(?:\s+address)?\s+is\s*:?\s*([\w.+-]+@[\w-]+(?:\.[\w-]+)+)`),
+		regexp.MustCompile(`(?i)(?:^|\s)(?:e-?mail|mail)\s+(?:của\s+)?(?:tôi|mình)\s+là\s*:?\s*([\w.+-]+@[\w-]+(?:\.[\w-]+)+)`),
+	}
 )
 
 // RegexCandidates is tier 1: explicit markers, decisions and contact details
@@ -103,9 +110,6 @@ func RegexCandidates(w Window) []Candidate {
 		switch turn.Kind {
 		case "note":
 			out = append(out, newCandidate(KindFact, text, turn.EventID, 0.8, TierRegex))
-			continue
-		case "decision":
-			out = append(out, newCandidate(KindDecision, text, turn.EventID, 0.85, TierRegex))
 			continue
 		}
 		if turn.Role != "user" {
@@ -127,13 +131,7 @@ func RegexCandidates(w Window) []Candidate {
 		if m := firstMatch(decisionPatterns, text); m != "" {
 			out = append(out, newCandidate(KindDecision, m, turn.EventID, 0.8, TierRegex))
 		}
-		seen := map[string]bool{}
-		for _, addr := range emailPattern.FindAllString(text, 3) {
-			addr = strings.ToLower(addr)
-			if seen[addr] {
-				continue
-			}
-			seen[addr] = true
+		if addr := strings.ToLower(firstMatch(emailPatterns, text)); addr != "" {
 			c := newCandidate(KindFact, "Email: "+addr, turn.EventID, 0.6, TierRegex)
 			c.Subject, c.Predicate, c.Object = "user", "email", addr
 			out = append(out, c)

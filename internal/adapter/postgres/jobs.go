@@ -166,8 +166,10 @@ SELECT kind, trigger, coalesce(session_id::text, ''), status, window_start, wind
 	return job, err
 }
 
-// FinishJob records the outcome of a leased job and releases the lease.
-func (s *Store) FinishJob(ctx context.Context, scope domain.Scope, jobID, status string, stats map[string]any, jobErr string) error {
+// FinishJob records the outcome of a job and releases its lease. It returns
+// domain.ErrNotFound when owner no longer holds the lease: another worker has
+// the job, and its outcome counts.
+func (s *Store) FinishJob(ctx context.Context, scope domain.Scope, jobID, owner, status string, stats map[string]any, jobErr string) error {
 	payload, err := json.Marshal(stats)
 	if err != nil {
 		return err
@@ -180,8 +182,8 @@ func (s *Store) FinishJob(ctx context.Context, scope domain.Scope, jobID, status
 UPDATE onemem.consolidation_jobs
    SET status = $4, stats = $5::jsonb, error = nullif($6, ''),
        lease_owner = NULL, lease_until = NULL, finished_at = now()
- WHERE tenant_id = $1 AND user_id = $2 AND id = $3`,
-			scope.TenantID, scope.UserID, jobID, status, payload, jobErr)
+ WHERE tenant_id = $1 AND user_id = $2 AND id = $3 AND status = 'running' AND lease_owner = $7`,
+			scope.TenantID, scope.UserID, jobID, status, payload, jobErr, owner)
 		if err != nil {
 			return err
 		}
@@ -192,8 +194,9 @@ UPDATE onemem.consolidation_jobs
 	})
 }
 
-// RetryJob puts a failed job back in the queue behind its backoff.
-func (s *Store) RetryJob(ctx context.Context, scope domain.Scope, jobID string, notBefore time.Time, stats map[string]any, jobErr string) error {
+// RetryJob puts a failed job back in the queue behind its backoff. Like
+// FinishJob it needs the lease.
+func (s *Store) RetryJob(ctx context.Context, scope domain.Scope, jobID, owner string, notBefore time.Time, stats map[string]any, jobErr string) error {
 	payload := []byte("{}")
 	if stats != nil {
 		b, err := json.Marshal(stats)
@@ -207,8 +210,8 @@ func (s *Store) RetryJob(ctx context.Context, scope domain.Scope, jobID string, 
 UPDATE onemem.consolidation_jobs
    SET status = 'queued', stats = $4::jsonb, error = nullif($5, ''),
        lease_owner = NULL, lease_until = NULL, next_attempt_at = $6
- WHERE tenant_id = $1 AND user_id = $2 AND id = $3 AND status = 'running'`,
-			scope.TenantID, scope.UserID, jobID, payload, jobErr, notBefore.UTC())
+ WHERE tenant_id = $1 AND user_id = $2 AND id = $3 AND status = 'running' AND lease_owner = $7`,
+			scope.TenantID, scope.UserID, jobID, payload, jobErr, notBefore.UTC(), owner)
 		if err != nil {
 			return err
 		}

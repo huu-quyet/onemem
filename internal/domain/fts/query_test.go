@@ -13,7 +13,7 @@ func TestTerms(t *testing.T) {
 		in   string
 		want []string
 	}{
-		{"question vi", "Làm sao để deploy mem-hub lên server?", []string{"deploy", "mem", "hub", "server"}},
+		{"question vi", "Làm sao để deploy pay-gate lên server?", []string{"deploy", "pay", "gate", "server"}},
 		{"question en", "How is SQLite configured for search?", []string{"sqlite", "configured", "search"}},
 		{"punctuation", "PostgreSQL 16, pgvector; FTS5!", []string{"postgresql", "16", "pgvector", "fts5"}},
 		{"diacritics kept", "Triển khai", []string{"triển", "khai"}},

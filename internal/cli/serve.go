@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -30,7 +29,6 @@ func newServeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			setupLogging(cfg.LogLevel)
 			pol, version, err := policy.Load(cfg.PolicyFile)
 			if err != nil {
 				return err
@@ -63,11 +61,15 @@ func newMigrateCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			if dbURL == "" {
-				dbURL = os.Getenv("ONEMEM_DB_URL")
+			// The server's login cannot create tables, so the owner's DSN wins
+			// where both are set, as in the systemd unit.
+			for _, name := range []string{"ONEMEM_ADMIN_DB_URL", "ONEMEM_DB_URL"} {
+				if dbURL == "" {
+					dbURL = os.Getenv(name)
+				}
 			}
 			if dbURL == "" {
-				return fmt.Errorf("--db-url or ONEMEM_DB_URL is required")
+				return fmt.Errorf("--db-url, ONEMEM_ADMIN_DB_URL or ONEMEM_DB_URL is required")
 			}
 			res, err := migrate.RunPostgres(ctx, dbURL)
 			if err != nil {
@@ -77,21 +79,6 @@ func newMigrateCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&dbURL, "db-url", "", "PostgreSQL connection string")
+	cmd.Flags().StringVar(&dbURL, "db-url", "", "PostgreSQL connection string of the schema owner (default ONEMEM_ADMIN_DB_URL, then ONEMEM_DB_URL)")
 	return cmd
-}
-
-func setupLogging(level string) {
-	var lv slog.Level
-	switch level {
-	case "debug":
-		lv = slog.LevelDebug
-	case "warn":
-		lv = slog.LevelWarn
-	case "error":
-		lv = slog.LevelError
-	default:
-		lv = slog.LevelInfo
-	}
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: lv})))
 }

@@ -2,6 +2,8 @@ package retrieve
 
 import (
 	"context"
+	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,7 +42,27 @@ type Query struct {
 	MinConfidence float64
 	ValidAt       *time.Time
 	Tags          []string
+	// Facts runs the fact and journal sources. Kinds narrows them; empty means
+	// every fact kind.
+	Facts bool
+	// Decisions adds the accepted decisions in force to the sources; Proposed
+	// adds the ones still waiting for a person.
+	Decisions bool
+	Proposed  bool
+	// Lessons adds what went wrong before and how to avoid it.
+	Lessons bool
 }
+
+// Journal reports whether raw turns are searched. A turn carries no confidence,
+// so a confidence floor leaves them out.
+func (q Query) Journal() bool { return q.Facts && q.MinConfidence <= 0 }
+
+// DegradedGraph means the graph source failed and the others answered alone.
+const DegradedGraph = "graph_unavailable"
+
+// SourceJournal names the source of raw turns. Their kind is `event`, which is
+// also a kind of fact, so only the source tells them apart.
+const SourceJournal = "event_fts"
 
 // Item is one fused, ready-to-render result.
 type Item struct {
@@ -54,6 +76,8 @@ type Item struct {
 	Provenance []string
 	SessionID  string
 	Sources    []string
+	// Status is set on decisions only.
+	Status string
 }
 
 // Result is a fused recall. Degraded lists the degrade codes that applied, in
@@ -61,9 +85,12 @@ type Item struct {
 type Result struct {
 	Items    []Item
 	Degraded []string
+	// Transient is true when a configured source failed. The same query may do
+	// better a moment later, so the result must not be cached.
+	Transient bool
 }
 
-// Facts keeps the P0 entry point working: one lexical source, mapped to the
+// Facts keeps the original entry point working: one lexical source, mapped to the
 // assemble fact shape. New callers should use Recall.
 func (r *Retriever) Facts(ctx context.Context, scope domain.Scope, q domain.Query, pol policy.Policy) ([]assemble.Fact, error) {
 	if strings.TrimSpace(q.Text) == "" {
@@ -129,41 +156,63 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 		MinConfidence: q.MinConfidence,
 		Kinds:         q.Kinds,
 		ValidAt:       q.ValidAt,
+		Proposed:      q.Proposed,
 	}
 
 	vec, code := r.queryVector(ctx, q.Text)
 	if code != "" {
 		res.Degraded = append(res.Degraded, code)
+		res.Transient = r.Embedder != nil && code != llm.CodeDimMismatch
 	}
 
 	var lists [][]Candidate
 	g, gctx := errgroup.WithContext(ctx)
 
-	var factList, eventList, vectorList, graphList []Candidate
-	g.Go(func() error {
-		var err error
-		factList, err = r.factCandidates(gctx, scope, sq, topK)
-		return err
-	})
-	// The graph source is a fourth candidate list in the same fusion: it
-	// contributes only when entities were written, and a failure degrades to
-	// the other sources rather than failing the recall.
-	g.Go(func() error {
-		var err error
-		graphList, err = r.graphCandidates(gctx, scope, sq)
-		if err != nil {
-			graphList = nil
+	var factList, eventList, vectorList, graphList, decisionList, decisionVectorList, lessonList []Candidate
+	var graphErr error
+	if q.Decisions {
+		g.Go(func() error {
+			var err error
+			decisionList, err = r.decisionCandidates(gctx, scope, sq, topK)
+			return err
+		})
+		if len(vec) > 0 {
+			g.Go(func() error {
+				var err error
+				decisionVectorList, err = r.decisionVectorCandidates(gctx, scope, sq, vec)
+				return err
+			})
 		}
-		return nil
-	})
-	if q.MinConfidence <= 0 {
+	}
+	if q.Lessons {
+		g.Go(func() error {
+			var err error
+			lessonList, err = r.lessonCandidates(gctx, scope, sq, topK)
+			return err
+		})
+	}
+	if q.Facts {
+		g.Go(func() error {
+			var err error
+			factList, err = r.factCandidates(gctx, scope, sq, topK)
+			return err
+		})
+		// The graph source is one more candidate list in the same fusion: it
+		// contributes only when entities were written, and a failure degrades to
+		// the other sources rather than failing the recall.
+		g.Go(func() error {
+			graphList, graphErr = r.graphCandidates(gctx, scope, sq)
+			return nil
+		})
+	}
+	if q.Journal() {
 		g.Go(func() error {
 			var err error
 			eventList, err = r.eventCandidates(gctx, scope, sq, topK)
 			return err
 		})
 	}
-	if len(vec) > 0 {
+	if len(vec) > 0 && q.Facts {
 		g.Go(func() error {
 			var err error
 			vectorList, err = r.vectorCandidates(gctx, scope, sq, vec)
@@ -173,7 +222,12 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 	if err := g.Wait(); err != nil {
 		return Result{}, err
 	}
-	for _, l := range [][]Candidate{factList, eventList, vectorList, graphList} {
+	if graphErr != nil {
+		slog.Warn("graph recall failed", "err", graphErr)
+		res.Degraded = append(res.Degraded, DegradedGraph)
+		res.Transient = true
+	}
+	for _, l := range [][]Candidate{factList, eventList, vectorList, graphList, decisionList, decisionVectorList, lessonList} {
 		if len(l) > 0 {
 			lists = append(lists, l)
 		}
@@ -190,14 +244,28 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 
 	fused := Fuse(pol.Retrieval.RRFK, lists...)
 	fused = FilterTemporal(fused, q.ValidAt)
-	fused = FilterKinds(fused, q.Kinds)
+	kinds := q.Kinds
+	if len(kinds) > 0 {
+		kinds = slices.Clone(kinds)
+		if q.Decisions {
+			kinds = append(kinds, KindDecision)
+		}
+		if q.Lessons {
+			kinds = append(kinds, KindLesson)
+		}
+	}
+	fused = FilterKinds(fused, kinds)
 	fused = FilterTags(fused, q.Tags)
-	picked := MMR(fused, topK, pol.Retrieval.MMRLambda)
-	if rp := pol.Retrieval.Rerank; rp != nil && rp.Enabled {
+	fused = preferLessons(fused)
+	var picked []Candidate
+	if rp := pol.Retrieval.Rerank; rp == nil || !rp.Enabled {
+		picked = MMR(fused, topK, pol.Retrieval.MMRLambda)
+	} else {
 		var code string
 		picked, code = r.rerank(ctx, q.Text, fused, *rp, pol.Retrieval.MMRLambda, topK)
 		if code != "" {
 			res.Degraded = append(res.Degraded, code)
+			res.Transient = res.Transient || r.Reranker != nil
 		}
 	}
 
@@ -214,6 +282,7 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 			Provenance: c.Provenance,
 			SessionID:  c.SessionID,
 			Sources:    strings.Split(c.Source, "+"),
+			Status:     c.Status,
 		})
 	}
 	return res, nil

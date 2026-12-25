@@ -30,11 +30,14 @@ func recalledText(items []recallItem) string {
 //   - answer present: the gold-session turns that contain the gold answer.
 //     Score must accept it.
 //   - old and new: the superseded turn followed by the answer turn. Score must
-//     accept it (the current value is stated).
+//     accept it (the current value is stated), FreeOfOld must flag it, and
+//     FreeOfOld must pass the answer turn alone.
 //   - superseded only: the non-gold turn sharing the most query terms with the
 //     answer turn that does not contain the gold answer. Score must reject it.
 //   - near miss: every turn of an unanswerable instance's haystack, which by
-//     construction does not answer it. Abstains must abstain.
+//     construction does not answer it. Abstains must abstain. A haystack over
+//     maxNearMissBytes is counted and not graded: no recall is that long, and one would not
+//     fit the context of the judge.
 //   - answer present, abstention mode: an answerable question with its answer
 //     turn. Abstains must not abstain.
 //
@@ -46,7 +49,11 @@ type judgeCalibration struct {
 	SupersededOnly  calibrationCase `json:"superseded_only_rejected"`
 	NearMiss        calibrationCase `json:"near_miss_abstained"`
 	AnswerNotAbsent calibrationCase `json:"answer_present_not_abstained"`
+	OldFlagged      calibrationCase `json:"old_and_new_flagged"`
+	CurrentOnly     calibrationCase `json:"answer_alone_free_of_old"`
 }
+
+const maxNearMissBytes = 64 << 10
 
 // calibrationCase counts how often the judge gave the known-correct grade.
 // A grade of at least 0.5 counts as an accept (or an abstain).
@@ -54,6 +61,8 @@ type calibrationCase struct {
 	Correct int `json:"correct"`
 	Graded  int `json:"graded"`
 	Failed  int `json:"failed,omitempty"`
+	// Skipped counts the texts too long to show a judge.
+	Skipped int `json:"skipped,omitempty"`
 }
 
 func (c *calibrationCase) record(score float64, err error, wantHigh bool) {
@@ -68,11 +77,14 @@ func (c *calibrationCase) record(score float64, err error, wantHigh bool) {
 }
 
 func (c calibrationCase) String() string {
-	if c.Graded == 0 {
-		return "n/a"
+	s := "n/a"
+	if c.Graded > 0 {
+		s = fmt.Sprintf("%.0f%% (%d/%d)", float64(c.Correct)*100/float64(c.Graded), c.Correct, c.Graded)
 	}
-	s := fmt.Sprintf("%.0f%% (%d/%d)", float64(c.Correct)*100/float64(c.Graded), c.Correct, c.Graded)
-	if c.Failed > 0 {
+	if c.Skipped > 0 {
+		s += fmt.Sprintf(", %d too long", c.Skipped)
+	}
+	if c.Graded > 0 && c.Failed > 0 {
 		s += fmt.Sprintf(", %d failed", c.Failed)
 	}
 	return s
@@ -83,8 +95,8 @@ func (c *judgeCalibration) Summary() string {
 	if c == nil {
 		return "not run"
 	}
-	return fmt.Sprintf("answer present accepted %s; old+new accepted %s; superseded-only rejected %s; near-miss abstained %s; answer present not abstained %s",
-		c.AnswerPresent, c.OldAndNew, c.SupersededOnly, c.NearMiss, c.AnswerNotAbsent)
+	return fmt.Sprintf("answer present accepted %s; old+new accepted %s; superseded-only rejected %s; near-miss abstained %s; answer present not abstained %s; old value flagged %s; answer alone free of old values %s",
+		c.AnswerPresent, c.OldAndNew, c.SupersededOnly, c.NearMiss, c.AnswerNotAbsent, c.OldFlagged, c.CurrentOnly)
 }
 
 // calibrateJudge grades the calibration texts for every instance that yields
@@ -103,9 +115,13 @@ func calibrateJudge(ctx context.Context, judge Judge, ds *Dataset) (*judgeCalibr
 			if haystack == "" {
 				continue
 			}
+			found = true
+			if len(haystack) > maxNearMissBytes {
+				cal.NearMiss.Skipped++
+				continue
+			}
 			score, err := judge.Abstains(ctx, inst.Question, haystack)
 			cal.NearMiss.record(score, err, true)
-			found = true
 			continue
 		}
 		answerTurn, superseded, ok := updateTexts(inst, sessions)
@@ -122,6 +138,12 @@ func calibrateJudge(ctx context.Context, judge Judge, ds *Dataset) (*judgeCalibr
 		}
 		score, err = judge.Score(ctx, inst.Question, inst.Answer, superseded+"\n"+answerTurn)
 		cal.OldAndNew.record(score, err, true)
+		if inst.Category == "knowledge-update" {
+			score, err = judge.FreeOfOld(ctx, inst.Question, inst.Answer, superseded+"\n"+answerTurn)
+			cal.OldFlagged.record(score, err, false)
+			score, err = judge.FreeOfOld(ctx, inst.Question, inst.Answer, answerTurn)
+			cal.CurrentOnly.record(score, err, true)
+		}
 		score, err = judge.Score(ctx, inst.Question, inst.Answer, superseded)
 		cal.SupersededOnly.record(score, err, false)
 	}

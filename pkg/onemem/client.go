@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +28,10 @@ const maxResponse = 16 << 20
 type Client struct {
 	baseURL string
 	token   string
+	user    string
+	groups  string // of user, separated by spaces
+	userErr error  // a malformed user id; every call returns it
+	timeout time.Duration
 	hc      *http.Client
 	retry   RetryPolicy
 }
@@ -48,7 +54,7 @@ func WithHTTPClient(hc *http.Client) Option {
 func WithTimeout(d time.Duration) Option {
 	return func(c *Client) {
 		if d > 0 {
-			c.hc.Timeout = d
+			c.timeout = d
 		}
 	}
 }
@@ -74,11 +80,14 @@ func NewClient(baseURL, token string, opts ...Option) (*Client, error) {
 	c := &Client{
 		baseURL: strings.TrimSuffix(base.String(), "/"),
 		token:   token,
-		hc:      &http.Client{Timeout: DefaultTimeout},
+		timeout: DefaultTimeout,
 		retry:   RetryPolicy{}.normalized(),
 	}
 	for _, opt := range opts {
 		opt(c)
+	}
+	if c.hc == nil {
+		c.hc = &http.Client{Timeout: c.timeout}
 	}
 	return c, nil
 }
@@ -127,6 +136,17 @@ func (c *Client) remember(ctx context.Context, events []Event, replay bool) (Rec
 // session bookkeeping. Facts are extracted from the messages in the background.
 func (c *Client) Retain(ctx context.Context, req RetainRequest) (RetainReceipt, error) {
 	var out RetainReceipt
+	// With an id on every message, a retry cannot store it twice. A request with
+	// both Content and Messages is left for the hub to refuse.
+	if req.Content != "" && len(req.Messages) == 0 {
+		req.Messages, req.Content = []Message{{Role: string(RoleUser), Content: req.Content}}, ""
+	}
+	req.Messages = slices.Clone(req.Messages)
+	for i := range req.Messages {
+		if req.Messages[i].ID == "" {
+			req.Messages[i].ID = uuid.NewString()
+		}
+	}
 	headers := map[string]string{}
 	if req.Replay {
 		headers["X-OneMem-Replay"] = "true"
@@ -148,14 +168,18 @@ func (c *Client) Recall(ctx context.Context, req RecallRequest) (RecallResponse,
 		Filters        Filters  `json:"filters,omitempty"`
 		TopK           int      `json:"top_k,omitempty"`
 		IncludeContext bool     `json:"include_context,omitempty"`
+		TurnID         string   `json:"turn_id,omitempty"`
+		RunID          string   `json:"run_id,omitempty"`
 	}{
 		Query:          req.Query,
-		Scope:          scope{AgentID: req.AgentID, SessionID: req.SessionID},
+		Scope:          scope{AgentID: req.AgentID, SessionID: req.SessionID, ScopeKey: req.ScopeKey},
 		BudgetTokens:   req.BudgetTokens,
 		Kinds:          req.Kinds,
 		Filters:        req.Filters,
 		TopK:           req.TopK,
 		IncludeContext: req.IncludeContext,
+		TurnID:         req.TurnID,
+		RunID:          req.RunID,
 	}
 	var out RecallResponse
 	if err := c.do(ctx, http.MethodPost, "/v1/recall", body, &out, nil); err != nil {
@@ -167,12 +191,16 @@ func (c *Client) Recall(ctx context.Context, req RecallRequest) (RecallResponse,
 type scope struct {
 	AgentID   string `json:"agent_id,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
+	ScopeKey  string `json:"scope_key,omitempty"`
 }
 
-// Forget hides the selected memories. A dry run reports the impact without
-// changing anything; pass DryRun:false to apply it.
+// Forget hides the selected memories. Unlike the HTTP API it only previews the
+// impact, for every selector, unless DryRun points to false.
 func (c *Client) Forget(ctx context.Context, req ForgetRequest) (ForgetResult, error) {
 	var out ForgetResult
+	if req.DryRun == nil {
+		req.DryRun = new(true)
+	}
 	headers := map[string]string{"Idempotency-Key": idempotencyKey(req.IdempotencyKey)}
 	if err := c.do(ctx, http.MethodPost, "/v1/forget", req, &out, headers); err != nil {
 		return ForgetResult{}, err
@@ -180,12 +208,25 @@ func (c *Client) Forget(ctx context.Context, req ForgetRequest) (ForgetResult, e
 	return out, nil
 }
 
-// Compact compacts one session into a summary or keeps only its tail.
+// Compact compacts one session into a summary or keeps only its tail. A hub that
+// summarizes with a model answers before it is done: JobID is then set and
+// [Client.CompactionJob] has the result.
 func (c *Client) Compact(ctx context.Context, req CompactRequest) (CompactResult, error) {
 	var out CompactResult
 	headers := map[string]string{"Idempotency-Key": idempotencyKey(req.IdempotencyKey)}
 	if err := c.do(ctx, http.MethodPost, "/v1/compact", req, &out, headers); err != nil {
 		return CompactResult{}, err
+	}
+	return out, nil
+}
+
+// CompactionJob reads the state of a compaction that Compact left running. The hub
+// keeps a finished job for some minutes; an unknown one is an error for which
+// [IsNotFound] is true.
+func (c *Client) CompactionJob(ctx context.Context, jobID string) (CompactionJob, error) {
+	var out CompactionJob
+	if err := c.do(ctx, http.MethodGet, "/v1/compact/jobs/"+url.PathEscape(jobID), nil, &out, nil); err != nil {
+		return CompactionJob{}, err
 	}
 	return out, nil
 }
@@ -209,6 +250,74 @@ func (c *Client) Profile(ctx context.Context, agentID string) (Profile, error) {
 	return out.Profile, nil
 }
 
+// Habits returns how many turns the calling user worked with each entity, most
+// used first within each kind.
+func (c *Client) Habits(ctx context.Context, q HabitQuery) ([]Habit, error) {
+	params := url.Values{}
+	for name, value := range map[string]string{"kind": q.Kind, "type": q.Type, "agent_id": q.AgentID, "scope_key": q.ScopeKey} {
+		if value != "" {
+			params.Set(name, value)
+		}
+	}
+	if !q.Since.IsZero() {
+		params.Set("since", q.Since.UTC().Format(time.RFC3339Nano))
+	}
+	if q.MinCount > 0 {
+		params.Set("min_count", strconv.Itoa(q.MinCount))
+	}
+	if q.Limit > 0 {
+		params.Set("limit", strconv.Itoa(q.Limit))
+	}
+	path := "/v1/habits"
+	if len(params) > 0 {
+		path += "?" + params.Encode()
+	}
+	var out struct {
+		Habits []Habit `json:"habits"`
+	}
+	if err := c.do(ctx, http.MethodGet, path, nil, &out, nil); err != nil {
+		return nil, err
+	}
+	return out.Habits, nil
+}
+
+// Feedback stores a verdict on what a recall returned. A second verdict on the
+// same item replaces the first.
+func (c *Client) Feedback(ctx context.Context, req FeedbackRequest) error {
+	return c.do(ctx, http.MethodPost, "/v1/feedback", req, &struct{}{}, nil)
+}
+
+// ForUser returns a client that acts for one user of the tenant, named by its
+// external id and created on first use. It shares the connections of c. The token
+// must belong to a service principal and carry the memory.delegate scope.
+//
+// groups are the groups the user belongs to, by your own ids, at most 32. They
+// give access to the skills and procedures of those groups for the calls of this
+// client. Take them from your own records, never from the user or a model.
+//
+// The id, like each group, is 1 to 200 printable ASCII characters without spaces. With any other id
+// every call returns an [ErrInvalid] error and sends nothing, because a dropped or
+// trimmed header would act for the service itself or for somebody else.
+func (c *Client) ForUser(externalRef string, groups ...string) *Client {
+	clone := *c
+	clone.user, clone.groups, clone.userErr = externalRef, strings.Join(groups, " "), nil
+	if !validRef(externalRef) {
+		clone.userErr = &APIError{Status: http.StatusBadRequest, Code: "invalid_request",
+			Message: "the user id must be 1 to 200 printable ASCII characters without spaces"}
+	}
+	for _, group := range groups {
+		if !validRef(group) {
+			clone.userErr = &APIError{Status: http.StatusBadRequest, Code: "invalid_request",
+				Message: "a group must be 1 to 200 printable ASCII characters without spaces"}
+		}
+	}
+	return &clone
+}
+
+func validRef(ref string) bool {
+	return ref != "" && len(ref) <= 200 && !strings.ContainsFunc(ref, func(r rune) bool { return r <= ' ' || r > '~' })
+}
+
 // idempotencyKey keeps a caller's key, or mints one for this call.
 func idempotencyKey(key string) string {
 	if key != "" {
@@ -220,6 +329,9 @@ func idempotencyKey(key string) string {
 // do sends one JSON request, retrying transient failures within the policy, and
 // decodes one JSON response.
 func (c *Client) do(ctx context.Context, method, path string, body, out any, headers map[string]string) error {
+	if c.userErr != nil {
+		return c.userErr
+	}
 	var raw []byte
 	if body != nil {
 		var err error
@@ -264,6 +376,12 @@ func (c *Client) once(ctx context.Context, method, path string, raw []byte, hasB
 	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.user != "" {
+		req.Header.Set("X-OneMem-User", c.user)
+	}
+	if c.groups != "" {
+		req.Header.Set("X-OneMem-Groups", c.groups)
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)

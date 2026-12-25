@@ -56,7 +56,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       # Pinned so a scanner release cannot change the gate silently; bump it
-      # deliberately and record the result under docs/reports/.
+      # deliberately.
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 

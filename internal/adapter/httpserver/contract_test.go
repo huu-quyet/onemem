@@ -56,8 +56,7 @@ func TestRecallValidAtSelectsFactsByValidity(t *testing.T) {
 	postEventsJSON(t, ts, eventsBody(t, claudeFixtures(t)))
 
 	_, out := postJSON(t, ts, "/v1/recall", map[string]any{"query": "PostgreSQL"})
-	// The default recall also returns journal evidence (kind "event"); the fact
-	// item is the one with a validity window.
+	// The default recall also returns journal evidence and decisions.
 	facts := factItems(out)
 	if len(facts) != 1 {
 		t.Fatalf("current recall = %d fact items, want 1 (%v)", len(facts), out)
@@ -84,13 +83,13 @@ func TestRecallValidAtSelectsFactsByValidity(t *testing.T) {
 	}
 }
 
-// factItems keeps the temporal-graph items and drops journal evidence.
+// factItems keeps the stored facts and drops journal evidence and decisions.
 func factItems(out map[string]any) []map[string]any {
 	items, _ := out["items"].([]any)
 	var facts []map[string]any
 	for _, raw := range items {
 		item, _ := raw.(map[string]any)
-		if item["kind"] == "event" {
+		if item["kind"] == "event" || item["kind"] == "decision" {
 			continue
 		}
 		facts = append(facts, item)
@@ -194,7 +193,7 @@ func TestCompactModeAndForgetReceipt(t *testing.T) {
 	ts, _ := newTestServerWithCache(t, cache.NewNop())
 	postEventsJSON(t, ts, eventsBody(t, claudeFixtures(t)))
 
-	// api.md §5 sends mode explicitly; it must not be rejected as an unknown field.
+	// The documented request sends mode explicitly; it must not be rejected as an unknown field.
 	resp, out := postJSON(t, ts, "/v1/compact", map[string]any{
 		"session_id": claudeSession, "target_tokens": 2000, "mode": "summary",
 	})

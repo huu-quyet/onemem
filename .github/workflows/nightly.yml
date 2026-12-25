@@ -1,6 +1,6 @@
 name: nightly
 
-# Race detection, the §11 performance ceilings, the security smoke test
+# Race detection, the performance ceilings, the security smoke test
 # and the fuzz targets are too slow for every push. The evaluation
 # harness is deliberately not scheduled here: it needs a model-backed judge and
 # a dataset download, so it stays a local, recorded exercise.
@@ -41,8 +41,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      # The detector slows everything down, so the timing test has its own job.
       - name: go test -race
-        run: go test -race -timeout 30m ./...
+        run: go test -race -skip '^TestPerfRecall$' -timeout 30m ./...
 
   perf:
     name: perf ceilings

@@ -30,7 +30,7 @@ import (
 	"github.com/huu-quyet/onemem/internal/testkit/testpg"
 )
 
-// The synthetic corpus mirrors docs/testing.md §11. Every ceiling below is a
+// The size of the synthetic corpus. Every ceiling below is a
 // test assertion, not a log line: a breach fails the suite.
 const (
 	perfTurns             = 10000
@@ -48,8 +48,8 @@ const (
 	rssCeilingBytes      = 200 << 20
 )
 
-// TestPerfRecall seeds a P0-sized corpus (10k events, 2k facts, 200 entities,
-// 50 skills, 50 procedures) and asserts the §11 ceilings. Run with
+// TestPerfRecall seeds a reference corpus (10k events, 2k facts, 200 entities,
+// 50 skills, 50 procedures) and asserts the ceilings above. Run with
 // -short to skip; the nightly workflow runs the full suite.
 func TestPerfRecall(t *testing.T) {
 	if testing.Short() {
@@ -61,7 +61,7 @@ func TestPerfRecall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	a, err := auth.Embedded(ctx, st, "local", "local")
 	if err != nil {
 		t.Fatalf("auth: %v", err)
@@ -75,7 +75,7 @@ func TestPerfRecall(t *testing.T) {
 
 	ingestLatency(t, h, s)
 
-	// P0 has no write API for the registries, so the fixture is inserted
+	// There is no write API for the registries, so the fixture is inserted
 	// directly; recall does not read these tables yet, they only count towards
 	// the profile ceilings checked by onemem doctor.
 	if err := seedRegistries(ctx, t, path, perfEntities, perfSkills, perfProcedures); err != nil {
@@ -271,7 +271,7 @@ func compactLatency(t *testing.T, h *harness) {
 	}
 }
 
-// seedRegistries fills the entity, skill and procedure tables that P0 has no
+// seedRegistries fills the entity, skill and procedure tables that have no
 // HTTP writer for.
 func seedRegistries(ctx context.Context, t *testing.T, path string, entities, skills, procedures int) error {
 	db := testpg.SQL(t, path)
@@ -401,7 +401,7 @@ func BenchmarkRecall(b *testing.B) {
 		content := fmt.Sprintf("Benchmark fact %d: PostgreSQL and pgvector back the storage layer.", i)
 		seed = append(seed, event.Event{
 			SchemaVersion: 1,
-			EventID:       fmt.Sprintf("bench-%06d", i),
+			EventID:       event.NewUUIDv7(),
 			TenantID:      auth.SeedTenantID,
 			UserID:        auth.SeedUserID,
 			AgentID:       "claude-code",

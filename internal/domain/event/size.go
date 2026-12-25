@@ -3,7 +3,7 @@ package event
 import "encoding/json"
 
 // EnvelopeSize measures the serialized event without its content payload,
-// which is the budget enforced by docs/event-envelope.md §1 (8 KiB).
+// which is the budget MaxEnvelopeBytes bounds.
 func EnvelopeSize(ev *Event) (int, error) {
 	clone := *ev
 	clone.Content = nil

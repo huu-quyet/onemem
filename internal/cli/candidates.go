@@ -50,6 +50,9 @@ func resolveScope(ctx context.Context, st *postgres.Store, tenant, user, userRef
 	}
 	switch {
 	case user != "":
+		if !domain.IsUUID(user) {
+			return domain.Scope{}, fmt.Errorf("--user %q is not a user id; name the user with --user-ref %s", user, user)
+		}
 		scope.UserID = user
 	case userRef != "":
 		id, err := st.UserByExternalRef(ctx, scope.TenantID, userRef)

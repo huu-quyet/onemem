@@ -61,16 +61,18 @@ func (s *Store) RecallFactsGraph(ctx context.Context, scope domain.Scope, q doma
 		  SELECT fact_id, max(score) AS score FROM scored GROUP BY fact_id
 		)
 		SELECT f.id::text, f.kind, f.statement, f.confidence, f.valid_from, f.valid_to,
-		       f.source_event_ids::text[]
+		       f.source_event_ids::text[], `+factTags+`
 		  FROM onemem.memory_facts f
 		  JOIN best ON best.fact_id = f.id
 		 WHERE f.tenant_id = $1 AND f.user_id = $2
-		   AND f.valid_to IS NULL AND f.tx_to IS NULL
+		   AND f.tx_to IS NULL
+		   AND (($8::timestamptz IS NULL AND f.valid_to IS NULL)
+		     OR ($8::timestamptz IS NOT NULL AND f.valid_from <= $8 AND (f.valid_to IS NULL OR f.valid_to > $8)))
 		   AND f.confidence >= $4
 		   AND (f.scope <> 'project' OR f.scope_key = $5)
 		 ORDER BY best.score DESC, f.confidence DESC, f.valid_from DESC
 		 LIMIT $6`,
-			scope.TenantID, scope.UserID, terms, q.MinConfidence, scope.ScopeKey, limit, domain.GraphHopDecay)
+			scope.TenantID, scope.UserID, terms, q.MinConfidence, scope.ScopeKey, limit, domain.GraphHopDecay, q.ValidAt)
 		if err != nil {
 			return err
 		}
@@ -78,7 +80,7 @@ func (s *Store) RecallFactsGraph(ctx context.Context, scope domain.Scope, q doma
 		for rows.Next() {
 			var h domain.FactHit
 			if err := rows.Scan(&h.ID, &h.Kind, &h.Statement, &h.Confidence, &h.ValidFrom, &h.ValidTo,
-				&h.SourceEventIDs); err != nil {
+				&h.SourceEventIDs, &h.Tags); err != nil {
 				return err
 			}
 			out = append(out, h)

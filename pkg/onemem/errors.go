@@ -9,7 +9,8 @@ import (
 	"time"
 )
 
-// APIError is a non-2xx answer from the hub, or a transport failure. Code
+// APIError is a non-2xx answer from the hub, a request the client refused to send
+// for the same reason the hub would, or a transport failure. Code
 // carries the hub's machine-readable error code so callers can branch on it
 // instead of parsing messages.
 type APIError struct {

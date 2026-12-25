@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -66,6 +67,76 @@ func DSN(t testing.TB) string {
 func EmptyDSN(t testing.TB) string {
 	t.Helper()
 	return create(t, AdminDSN(t), "template0")
+}
+
+// OwnerDSN returns the DSN of a login without special rights that owns a new, empty
+// database, as on a managed PostgreSQL service. An administrator prepared the
+// roles and the extension.
+func OwnerDSN(t testing.TB) string {
+	t.Helper()
+	admin := AdminDSN(t)
+	template.once.Do(func() { template.name, template.err = ensureTemplate(admin) }) // creates the shared roles
+	if template.err != nil {
+		t.Fatalf("prepare template database: %v", template.err)
+	}
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		t.Fatal(err)
+	}
+	login := "owner_" + hex.EncodeToString(raw[:])
+	run := func(dsn string, statements ...string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		conn, err := pgx.Connect(ctx, dsn)
+		if err != nil {
+			return err
+		}
+		defer conn.Close(ctx)
+		for _, s := range statements {
+			if _, err := conn.Exec(ctx, s); err != nil {
+				return fmt.Errorf("%s: %w", s, err)
+			}
+		}
+		return nil
+	}
+	// Registered before the database, so it runs after the database is gone.
+	t.Cleanup(func() {
+		if err := run(admin, "DROP ROLE IF EXISTS "+login); err != nil {
+			t.Logf("drop role: %v", err)
+		}
+	})
+	if err := run(admin,
+		"CREATE ROLE "+login+" LOGIN PASSWORD '"+login+"' NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB",
+		"GRANT onemem_owner TO "+login+" WITH INHERIT TRUE",
+		"GRANT onemem_app TO "+login+" WITH INHERIT FALSE, SET TRUE"); err != nil {
+		t.Fatal(err)
+	}
+	dsn := create(t, admin, "template0")
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run(dsn, "CREATE EXTENSION vector",
+		"ALTER DATABASE "+strings.TrimPrefix(u.Path, "/")+" OWNER TO "+login); err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(login, login)
+	return u.String()
+}
+
+// Clone returns the DSN of a copy of the database behind dsn, for the same login.
+func Clone(t testing.TB, dsn string) string {
+	t.Helper()
+	from, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := url.Parse(create(t, AdminDSN(t), strings.TrimPrefix(from.Path, "/")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	to.User = from.User
+	return to.String()
 }
 
 // SQL opens an owner connection whose search_path is the application schema.

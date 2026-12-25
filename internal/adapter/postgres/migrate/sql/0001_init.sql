@@ -1,9 +1,10 @@
 -- OneMem schema. PostgreSQL 16+ with pgvector.
 --
 -- One file creates the whole database. The migration runner executes it in one
--- transaction as the schema owner. The server never connects as the owner: it logs
--- in as a NOINHERIT role and switches to onemem_app, and every transaction sets
--- onemem.tenant_id, which the row-level security policies compare.
+-- transaction as the schema owner, which does not have to be a superuser. The
+-- server does not serve several tenants as the owner: it logs in as a NOINHERIT
+-- role and switches to onemem_app, and every transaction sets onemem.tenant_id,
+-- which the row-level security policies compare.
 
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE SCHEMA IF NOT EXISTS onemem;
@@ -14,21 +15,41 @@ CREATE SCHEMA IF NOT EXISTS onemem;
 DO $$
 DECLARE r record;
 BEGIN
-  -- Roles are shared by the whole cluster, so another database may own them already.
+  -- Roles are shared by the whole cluster, so they may exist already and belong to
+  -- somebody else. Each statement therefore runs only when it is needed: an owner
+  -- that may not manage roles can migrate once an administrator has prepared them.
   FOR r IN SELECT * FROM (VALUES
       ('onemem_app',      'NOLOGIN NOINHERIT'),  -- the server, under RLS
       ('onemem_readonly', 'NOLOGIN'),            -- stats and doctor probes
-      ('onemem_login',    'NOLOGIN NOINHERIT')   -- holds nothing until SET ROLE
+      ('onemem_owner',    'NOLOGIN')             -- the schema owner, see section 9
     ) AS v(name, options)
   LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r.name) THEN
       EXECUTE format('CREATE ROLE %I %s', r.name, r.options);
     END IF;
   END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'onemem_app' AND rolinherit) THEN
+    ALTER ROLE onemem_app NOINHERIT;
+  END IF;
+
+  IF NOT pg_has_role(current_user, 'onemem_owner', 'USAGE') THEN
+    BEGIN
+      EXECUTE format('GRANT onemem_owner TO %I WITH INHERIT TRUE', current_user);
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'the schema owner % must be a member of onemem_owner', current_user
+        USING ERRCODE = '42501',
+              HINT = format('As an administrator, run: GRANT onemem_owner TO %I WITH INHERIT TRUE;', current_user);
+    END;
+  END IF;
+  -- Embedded mode serves on the owner's login and still switches to onemem_app.
+  IF NOT pg_has_role(current_user, 'onemem_app', 'SET') THEN
+    BEGIN
+      EXECUTE format('GRANT onemem_app TO %I WITH INHERIT FALSE, SET TRUE', current_user);
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE WARNING '% cannot switch to onemem_app: embedded mode will not start on this login', current_user;
+    END;
+  END IF;
 END $$;
-GRANT onemem_app TO onemem_login;
-ALTER ROLE onemem_app NOINHERIT;
-ALTER ROLE onemem_app SET search_path = onemem, public;
 
 CREATE FUNCTION onemem.current_tenant() RETURNS uuid
 LANGUAGE sql STABLE
@@ -102,6 +123,29 @@ CREATE TABLE onemem.users (
   CONSTRAINT users_kind_chk CHECK (kind IN ('user', 'service'))
 );
 CREATE UNIQUE INDEX users_external_ref_uq ON onemem.users (tenant_id, external_ref) WHERE (external_ref IS NOT NULL);
+
+-- A group shares skills and procedures between some users of a tenant. ref is the
+-- caller's own id of it, for example an org path.
+CREATE TABLE onemem.groups (
+  tenant_id   uuid NOT NULL,
+  ref         text NOT NULL CHECK (ref ~ '^[!-~]{1,200}$'),
+  name        text NOT NULL DEFAULT '',
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, ref),
+  FOREIGN KEY (tenant_id) REFERENCES onemem.tenants(id) ON DELETE CASCADE
+);
+
+-- Members kept here add to the groups a credential asserts for one request.
+CREATE TABLE onemem.group_members (
+  tenant_id   uuid NOT NULL,
+  group_ref   text NOT NULL,
+  user_id     uuid NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, group_ref, user_id),
+  FOREIGN KEY (tenant_id, group_ref) REFERENCES onemem.groups(tenant_id, ref) ON DELETE CASCADE,
+  FOREIGN KEY (tenant_id, user_id) REFERENCES onemem.users(tenant_id, id) ON DELETE CASCADE
+);
+CREATE INDEX group_members_user_idx ON onemem.group_members (tenant_id, user_id);
 
 -- An agent id is registered by its first event.
 CREATE TABLE onemem.agents (
@@ -220,6 +264,9 @@ CREATE TABLE onemem.events (
   privacy            jsonb,
   caused_by          uuid,
   extra              jsonb,
+  -- The project the event belongs to. It has its own column because extra may be
+  -- encrypted, and the recall filter and the scope of derived rows depend on it.
+  scope_key          text NOT NULL DEFAULT '' CHECK ((scope_key = '') OR (scope_key ~ '^prj_[0-9a-f]{16}$')),
   content_tsv        tsvector GENERATED ALWAYS AS (to_tsvector('simple', COALESCE(content, ''))) STORED,
   content_truncated  boolean NOT NULL DEFAULT false,
   UNIQUE (tenant_id, session_id, seq),
@@ -231,6 +278,7 @@ CREATE TABLE onemem.events (
 CREATE UNIQUE INDEX events_compaction_generation_uq ON onemem.events (tenant_id, user_id, session_id, (((compaction ->> 'generation'))::integer)) WHERE ((kind = 'compaction') AND ((compaction ->> 'phase') = 'post'));
 CREATE INDEX events_content_tsv_idx ON onemem.events USING gin (content_tsv);
 CREATE INDEX events_kind_ts_idx ON onemem.events (tenant_id, kind, ts DESC);
+CREATE INDEX events_short_retention_idx ON onemem.events (tenant_id, received_at) WHERE ((privacy ->> 'retention_class') = 'short');
 CREATE INDEX events_tool_call_idx ON onemem.events (tenant_id, ((tool ->> 'call_id'))) WHERE (kind IN ('tool_call', 'tool_result'));
 CREATE INDEX events_user_ts_idx ON onemem.events (tenant_id, user_id, ts DESC);
 
@@ -266,7 +314,7 @@ CREATE TABLE onemem.memory_facts (
   predicate         text,
   object            text,
   statement         text NOT NULL,
-  confidence        real NOT NULL DEFAULT 1.0 CHECK ((confidence >= 0) AND (confidence <= 1)),
+  confidence        double precision NOT NULL DEFAULT 1.0 CHECK ((confidence >= 0) AND (confidence <= 1)),
   valid_from        timestamptz NOT NULL DEFAULT now(),
   valid_to          timestamptz,
   tx_from           timestamptz NOT NULL DEFAULT now(),
@@ -275,6 +323,8 @@ CREATE TABLE onemem.memory_facts (
   source_event_ids  uuid[] NOT NULL DEFAULT '{}' CHECK (cardinality(source_event_ids) <= 128),
   embedding         vector(1024),
   embedding_model   text,
+  embed_attempts    integer NOT NULL DEFAULT 0,
+  embed_after       timestamptz,
   privacy           jsonb,
   extra             jsonb,
   created_at        timestamptz NOT NULL DEFAULT now(),
@@ -289,6 +339,7 @@ CREATE TABLE onemem.memory_facts (
 );
 CREATE INDEX facts_current_idx ON onemem.memory_facts (tenant_id, user_id, kind, valid_from DESC) WHERE ((valid_to IS NULL) AND (tx_to IS NULL));
 CREATE INDEX facts_embedding_idx ON onemem.memory_facts USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64) WHERE (embedding IS NOT NULL);
+CREATE INDEX facts_short_retention_idx ON onemem.memory_facts (tenant_id, created_at) WHERE ((privacy ->> 'retention_class') = 'short');
 CREATE INDEX facts_scope_key_idx ON onemem.memory_facts (tenant_id, user_id, scope_key) WHERE (scope_key <> '');
 CREATE INDEX facts_source_events_idx ON onemem.memory_facts USING gin (source_event_ids);
 CREATE INDEX facts_statement_tsv_idx ON onemem.memory_facts USING gin (statement_tsv);
@@ -339,10 +390,21 @@ CREATE TABLE onemem.decisions (
   alternatives      text[] NOT NULL DEFAULT '{}' CHECK (cardinality(alternatives) <= 16),
   confirmed_by      uuid,
   confirmed_at      timestamptz,
+  -- The event id of the decision this one replaces.
   supersedes_id     uuid,
+  -- When the decision was in force. valid_from is NULL for one never accepted.
+  valid_from        timestamptz,
+  valid_to          timestamptz,
   source_event_ids  uuid[] NOT NULL DEFAULT '{}' CHECK (cardinality(source_event_ids) <= 128),
+  search_tsv        tsvector GENERATED ALWAYS AS (to_tsvector('simple', statement || ' ' || topic || ' ' || rationale)) STORED,
+  -- No vector index: a query scans one user's register, which stays small.
+  embedding         vector(1024),
+  embedding_model   text,
+  embed_attempts    integer NOT NULL DEFAULT 0,
+  embed_after       timestamptz,
   created_at        timestamptz NOT NULL DEFAULT now(),
   updated_at        timestamptz NOT NULL DEFAULT now(),
+  CHECK (valid_to IS NULL OR valid_from IS NULL OR valid_to > valid_from),
   UNIQUE (tenant_id, event_id),
   FOREIGN KEY (tenant_id) REFERENCES onemem.tenants(id) ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, user_id) REFERENCES onemem.users(tenant_id, id) ON DELETE CASCADE,
@@ -350,6 +412,8 @@ CREATE TABLE onemem.decisions (
 );
 CREATE INDEX decisions_scope_idx ON onemem.decisions (tenant_id, user_id, scope_key, created_at DESC);
 CREATE INDEX decisions_session_idx ON onemem.decisions (tenant_id, session_id, created_at DESC) WHERE (session_id IS NOT NULL);
+CREATE INDEX decisions_supersedes_idx ON onemem.decisions (tenant_id, supersedes_id) WHERE (supersedes_id IS NOT NULL);
+CREATE INDEX decisions_search_tsv_idx ON onemem.decisions USING gin (search_tsv);
 
 CREATE TABLE onemem.lessons (
   id                uuid PRIMARY KEY,
@@ -363,8 +427,9 @@ CREATE TABLE onemem.lessons (
   statement         text NOT NULL,
   mistake           text NOT NULL DEFAULT '',
   guard             text NOT NULL DEFAULT '',
-  confidence        real NOT NULL DEFAULT 0.7 CHECK ((confidence >= 0) AND (confidence <= 1)),
+  confidence        double precision NOT NULL DEFAULT 0.7 CHECK ((confidence >= 0) AND (confidence <= 1)),
   source_event_ids  uuid[] NOT NULL DEFAULT '{}' CHECK (cardinality(source_event_ids) <= 128),
+  search_tsv        tsvector GENERATED ALWAYS AS (to_tsvector('simple', statement || ' ' || mistake || ' ' || guard)) STORED,
   created_at        timestamptz NOT NULL DEFAULT now(),
   UNIQUE (tenant_id, event_id),
   FOREIGN KEY (decision_id) REFERENCES onemem.decisions(id) ON DELETE SET NULL,
@@ -373,6 +438,30 @@ CREATE TABLE onemem.lessons (
   CHECK ((scope <> 'project') OR (scope_key <> ''))
 );
 CREATE INDEX lessons_scope_idx ON onemem.lessons (tenant_id, user_id, scope_key, created_at DESC);
+CREATE INDEX lessons_search_tsv_idx ON onemem.lessons USING gin (search_tsv);
+
+-- What each turn worked with. One row per event, not a counter: a retry cannot
+-- count twice, and forgetting an event takes its share of the count with it.
+CREATE TABLE onemem.habit_observations (
+  tenant_id    uuid NOT NULL,
+  user_id      uuid NOT NULL,
+  agent_id     text NOT NULL DEFAULT '',
+  scope_key    text NOT NULL DEFAULT '' CHECK ((scope_key = '') OR (scope_key ~ '^prj_[0-9a-f]{16}$')),
+  event_id     uuid NOT NULL,
+  -- The turn, or the event when the host names no turn.
+  turn_key     text NOT NULL,
+  kind         text NOT NULL,
+  entity_type  text NOT NULL DEFAULT '',
+  entity_id    text NOT NULL,
+  name         text NOT NULL,
+  alias        text NOT NULL DEFAULT '',
+  observed_at  timestamptz NOT NULL,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, event_id, kind, entity_type, entity_id),
+  FOREIGN KEY (tenant_id) REFERENCES onemem.tenants(id) ON DELETE CASCADE,
+  FOREIGN KEY (tenant_id, user_id) REFERENCES onemem.users(tenant_id, id) ON DELETE CASCADE
+);
+CREATE INDEX habit_observations_user_idx ON onemem.habit_observations (tenant_id, user_id, kind, observed_at DESC);
 
 CREATE TABLE onemem.episodes (
   id          uuid PRIMARY KEY,
@@ -402,9 +491,10 @@ CREATE TABLE onemem.skills (
   tenant_id         uuid NOT NULL,
   -- user_id is set only for a row one user owns; created_by is who wrote it, so
   -- deleting a user keeps what they shared.
-  owner_kind        text NOT NULL DEFAULT 'user' CHECK (owner_kind IN ('user', 'agent', 'tenant')),
+  owner_kind        text NOT NULL DEFAULT 'user' CHECK (owner_kind IN ('user', 'group', 'agent', 'tenant')),
   user_id           uuid,
   owner_agent       text NOT NULL DEFAULT '' CHECK ((owner_agent = '') OR (owner_agent ~ '^[a-z][a-z0-9-]{1,31}$')),
+  owner_group       text,
   created_by        uuid,
   name              text NOT NULL,
   version           integer NOT NULL DEFAULT 1 CHECK (version >= 1),
@@ -415,6 +505,8 @@ CREATE TABLE onemem.skills (
   tags              text[] NOT NULL DEFAULT '{}',
   embedding         vector(1024),
   embedding_model   text,
+  embed_attempts    integer NOT NULL DEFAULT 0,
+  embed_after       timestamptz,
   status            text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'shadow', 'active', 'deprecated')),
   supersedes_id     uuid,
   source_event_ids  uuid[] NOT NULL DEFAULT '{}',
@@ -422,9 +514,11 @@ CREATE TABLE onemem.skills (
   updated_at        timestamptz NOT NULL DEFAULT now(),
   agent_ids         text[] NOT NULL DEFAULT '{}' CHECK (cardinality(agent_ids) <= 16),
   domains           text[] NOT NULL DEFAULT '{}' CHECK (cardinality(domains) <= 16),
-  UNIQUE NULLS NOT DISTINCT (tenant_id, owner_kind, user_id, owner_agent, name, version),
+  UNIQUE NULLS NOT DISTINCT (tenant_id, owner_kind, user_id, owner_agent, owner_group, name, version),
   CHECK ((owner_kind = 'user') = (user_id IS NOT NULL)),
   CHECK ((owner_kind = 'agent') = (owner_agent <> '')),
+  CHECK ((owner_kind = 'group') = (owner_group IS NOT NULL)),
+  FOREIGN KEY (tenant_id, owner_group) REFERENCES onemem.groups(tenant_id, ref) ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, created_by) REFERENCES onemem.users(tenant_id, id) ON DELETE SET NULL (created_by),
   FOREIGN KEY (supersedes_id) REFERENCES onemem.skills(id),
   FOREIGN KEY (tenant_id, user_id) REFERENCES onemem.users(tenant_id, id) ON DELETE CASCADE
@@ -433,7 +527,7 @@ CREATE INDEX skills_active_idx ON onemem.skills (tenant_id, user_id, status, nam
 CREATE INDEX skills_agent_ids_idx ON onemem.skills USING gin (agent_ids);
 CREATE INDEX skills_body_fts_idx ON onemem.skills USING gin (to_tsvector('simple', ((((((name || ' ') || description) || ' ') || when_to_use) || ' ') || content)));
 CREATE INDEX skills_domains_idx ON onemem.skills USING gin (domains);
-CREATE UNIQUE INDEX skills_one_active_idx ON onemem.skills (tenant_id, owner_kind, user_id, owner_agent, name) NULLS NOT DISTINCT WHERE (status = 'active');
+CREATE UNIQUE INDEX skills_one_active_idx ON onemem.skills (tenant_id, owner_kind, user_id, owner_agent, owner_group, name) NULLS NOT DISTINCT WHERE (status = 'active');
 CREATE INDEX skills_shared_idx ON onemem.skills (tenant_id, status, name) WHERE (user_id IS NULL);
 CREATE INDEX skills_tags_idx ON onemem.skills USING gin (tags);
 
@@ -442,9 +536,10 @@ CREATE TABLE onemem.procedures (
   tenant_id            uuid NOT NULL,
   -- user_id is set only for a row one user owns; created_by is who wrote it, so
   -- deleting a user keeps what they shared.
-  owner_kind           text NOT NULL DEFAULT 'user' CHECK (owner_kind IN ('user', 'agent', 'tenant')),
+  owner_kind           text NOT NULL DEFAULT 'user' CHECK (owner_kind IN ('user', 'group', 'agent', 'tenant')),
   user_id              uuid,
   owner_agent          text NOT NULL DEFAULT '' CHECK ((owner_agent = '') OR (owner_agent ~ '^[a-z][a-z0-9-]{1,31}$')),
+  owner_group          text,
   created_by           uuid,
   name                 text NOT NULL,
   version              integer NOT NULL DEFAULT 1 CHECK (version >= 1),
@@ -455,6 +550,8 @@ CREATE TABLE onemem.procedures (
   status               text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'shadow', 'active', 'deprecated')),
   embedding            vector(1024),
   embedding_model      text,
+  embed_attempts       integer NOT NULL DEFAULT 0,
+  embed_after          timestamptz,
   source_event_ids     uuid[] NOT NULL DEFAULT '{}',
   created_at           timestamptz NOT NULL DEFAULT now(),
   updated_at           timestamptz NOT NULL DEFAULT now(),
@@ -464,10 +561,12 @@ CREATE TABLE onemem.procedures (
   agents               text[] NOT NULL DEFAULT '{}' CHECK (cardinality(agents) <= 16),
   shadow_runs          integer NOT NULL DEFAULT 0 CHECK (shadow_runs >= 0),
   shadow_successes     integer NOT NULL DEFAULT 0 CHECK (shadow_successes >= 0),
-  shadow_success_rate  real NOT NULL DEFAULT 0 CHECK ((shadow_success_rate >= 0) AND (shadow_success_rate <= 1)),
-  UNIQUE NULLS NOT DISTINCT (tenant_id, owner_kind, user_id, owner_agent, name, version),
+  shadow_success_rate  double precision NOT NULL DEFAULT 0 CHECK ((shadow_success_rate >= 0) AND (shadow_success_rate <= 1)),
+  UNIQUE NULLS NOT DISTINCT (tenant_id, owner_kind, user_id, owner_agent, owner_group, name, version),
   CHECK ((owner_kind = 'user') = (user_id IS NOT NULL)),
   CHECK ((owner_kind = 'agent') = (owner_agent <> '')),
+  CHECK ((owner_kind = 'group') = (owner_group IS NOT NULL)),
+  FOREIGN KEY (tenant_id, owner_group) REFERENCES onemem.groups(tenant_id, ref) ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, created_by) REFERENCES onemem.users(tenant_id, id) ON DELETE SET NULL (created_by),
   FOREIGN KEY (tenant_id, user_id) REFERENCES onemem.users(tenant_id, id) ON DELETE CASCADE,
   CONSTRAINT procedures_shadow_counts CHECK (shadow_successes <= shadow_runs)
@@ -476,7 +575,7 @@ CREATE INDEX procedures_active_idx ON onemem.procedures (tenant_id, user_id, sta
 CREATE INDEX procedures_agents_idx ON onemem.procedures USING gin (agents);
 CREATE INDEX procedures_body_fts_idx ON onemem.procedures USING gin (to_tsvector('simple', ((((name || ' ') || goal) || ' ') || (steps)::text)));
 CREATE INDEX procedures_domains_idx ON onemem.procedures USING gin (domains);
-CREATE UNIQUE INDEX procedures_one_active_idx ON onemem.procedures (tenant_id, owner_kind, user_id, owner_agent, name) NULLS NOT DISTINCT WHERE (status = 'active');
+CREATE UNIQUE INDEX procedures_one_active_idx ON onemem.procedures (tenant_id, owner_kind, user_id, owner_agent, owner_group, name) NULLS NOT DISTINCT WHERE (status = 'active');
 CREATE INDEX procedures_shared_idx ON onemem.procedures (tenant_id, status, name) WHERE (user_id IS NULL);
 
 CREATE TABLE onemem.procedure_runs (
@@ -509,7 +608,7 @@ CREATE TABLE onemem.memory_candidates (
   source_event_ids  uuid[] NOT NULL DEFAULT '{}',
   proposed_kind     text NOT NULL,
   payload           jsonb NOT NULL,
-  confidence        real NOT NULL DEFAULT 0.5 CHECK ((confidence >= 0) AND (confidence <= 1)),
+  confidence        double precision NOT NULL DEFAULT 0.5 CHECK ((confidence >= 0) AND (confidence <= 1)),
   dedupe_key        text NOT NULL,
   status            text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'rejected', 'merged')),
   created_at        timestamptz NOT NULL DEFAULT now(),
@@ -521,7 +620,9 @@ CREATE TABLE onemem.memory_candidates (
   FOREIGN KEY (tenant_id, session_id) REFERENCES onemem.sessions(tenant_id, id) ON DELETE SET NULL (session_id),
   FOREIGN KEY (tenant_id, user_id) REFERENCES onemem.users(tenant_id, id) ON DELETE CASCADE
 );
-CREATE UNIQUE INDEX candidates_dedupe_uq ON onemem.memory_candidates (tenant_id, user_id, dedupe_key);
+CREATE UNIQUE INDEX candidates_pending_uq ON onemem.memory_candidates (tenant_id, user_id, dedupe_key) WHERE (status = 'pending');
+CREATE INDEX candidates_dedupe_idx ON onemem.memory_candidates (tenant_id, user_id, dedupe_key);
+CREATE INDEX candidates_source_events_idx ON onemem.memory_candidates USING gin (source_event_ids);
 CREATE INDEX candidates_review_idx ON onemem.memory_candidates (tenant_id, status, created_at);
 CREATE INDEX candidates_user_status_idx ON onemem.memory_candidates (tenant_id, user_id, status, created_at DESC);
 
@@ -600,6 +701,46 @@ CREATE TABLE onemem.index_meta (
   instance_id      uuid NOT NULL DEFAULT gen_random_uuid()
 );
 
+-- What each recall returned, for the timeline and for measuring quality. Ids and
+-- scores only: the question and the content stay out.
+CREATE TABLE onemem.recall_traces (
+  id                uuid NOT NULL,
+  tenant_id         uuid NOT NULL,
+  user_id           uuid NOT NULL,
+  agent_id          text NOT NULL DEFAULT '',
+  session_id        text NOT NULL DEFAULT '',
+  -- The caller's ids of the turn that asked, as on events.
+  turn_id           text NOT NULL DEFAULT '',
+  run_id            text NOT NULL DEFAULT '',
+  scope_key         text NOT NULL DEFAULT '',
+  kinds             text[] NOT NULL DEFAULT '{}',
+  items             jsonb NOT NULL DEFAULT '[]',
+  source_event_ids  uuid[] NOT NULL DEFAULT '{}',
+  cache             text NOT NULL DEFAULT '',
+  policy_version    text NOT NULL DEFAULT '',
+  index_version     text NOT NULL DEFAULT '',
+  degraded          text[] NOT NULL DEFAULT '{}',
+  latency_ms        double precision NOT NULL,
+  created_at        timestamptz NOT NULL,
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES onemem.users(tenant_id, id) ON DELETE CASCADE
+);
+CREATE INDEX recall_traces_user_idx ON onemem.recall_traces (tenant_id, user_id, id DESC);
+CREATE INDEX recall_traces_turn_idx ON onemem.recall_traces (tenant_id, user_id, turn_id, id DESC) WHERE (turn_id <> '');
+CREATE INDEX recall_traces_age_idx ON onemem.recall_traces (tenant_id, created_at);
+
+-- One verdict per item; an empty item_id judges the whole answer.
+CREATE TABLE onemem.recall_feedback (
+  tenant_id   uuid NOT NULL,
+  trace_id    uuid NOT NULL,
+  user_id     uuid NOT NULL,
+  item_id     text NOT NULL DEFAULT '',
+  verdict     text NOT NULL CHECK (verdict IN ('useful', 'irrelevant', 'wrong', 'outdated')),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, trace_id, item_id),
+  FOREIGN KEY (tenant_id, trace_id) REFERENCES onemem.recall_traces(tenant_id, id) ON DELETE CASCADE
+);
+
 -- ---------------------------------------------------------------------------
 -- 6. Governance
 -- ---------------------------------------------------------------------------
@@ -640,6 +781,7 @@ CREATE INDEX forget_requests_tenant_idx ON onemem.forget_requests (tenant_id, st
 -- a different payload.
 CREATE TABLE onemem.idempotency_keys (
   tenant_id        uuid NOT NULL,
+  user_id          uuid NOT NULL,
   endpoint         text NOT NULL,
   key              text NOT NULL CHECK ((length(key) >= 1) AND (length(key) <= 255)),
   request_sha256   bytea NOT NULL,
@@ -647,8 +789,8 @@ CREATE TABLE onemem.idempotency_keys (
   response_body    text NOT NULL CHECK ((response_body)::jsonb IS NOT NULL),
   created_at       timestamptz NOT NULL DEFAULT now(),
   expires_at       timestamptz NOT NULL,
-  PRIMARY KEY (tenant_id, endpoint, key),
-  FOREIGN KEY (tenant_id) REFERENCES onemem.tenants(id) ON DELETE CASCADE
+  PRIMARY KEY (tenant_id, user_id, endpoint, key),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES onemem.users(tenant_id, id) ON DELETE CASCADE
 );
 CREATE INDEX idempotency_keys_expiry_idx ON onemem.idempotency_keys (tenant_id, expires_at);
 
@@ -691,8 +833,12 @@ BEGIN
     RAISE EXCEPTION 'seq_conflict' USING ERRCODE = '23505';
   END IF;
 
+  -- A session that goes on after its end is active again. The server's own
+  -- summary is not a sign of life.
   UPDATE onemem.sessions
-     SET last_seq = NEW.seq, updated_at = now()
+     SET last_seq = NEW.seq, updated_at = now(),
+         status = CASE NEW.kind WHEN 'session_end' THEN 'ended' WHEN 'compaction' THEN status ELSE 'active' END,
+         ended_at = CASE NEW.kind WHEN 'session_end' THEN NEW.ts WHEN 'compaction' THEN ended_at END
    WHERE tenant_id = NEW.tenant_id AND id = NEW.session_id;
 
   RETURN NEW;
@@ -791,18 +937,29 @@ BEGIN
 END;
 $$;
 
--- The only write path of SCIM into user_links.
+-- The user a login with this subject resolves to.
+CREATE FUNCTION onemem.scim_linked_user(p_tenant uuid, p_issuer text, p_external_id text) RETURNS uuid
+LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'onemem', 'pg_temp'
+AS $$
+  SELECT user_id FROM onemem.user_links
+   WHERE tenant_id = p_tenant AND issuer = p_issuer AND external_id = p_external_id
+$$;
+
+-- The only write path of SCIM into user_links. An existing link is a unique
+-- violation: skipping it would leave the new user without a login.
 CREATE FUNCTION onemem.link_scim_user(p_tenant uuid, p_issuer text, p_external_id text, p_user uuid) RETURNS void
 LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'onemem', 'pg_temp'
 AS $$
   INSERT INTO onemem.user_links (tenant_id, issuer, external_id, user_id)
-  VALUES (p_tenant, p_issuer, p_external_id, p_user)
-  ON CONFLICT (tenant_id, issuer, external_id) DO NOTHING;
+  VALUES (p_tenant, p_issuer, p_external_id, p_user);
 $$;
 
 -- Queue functions. A worker must not own the schema to find work across tenants, so
 -- they return coordinates only; the caller re-enters the tenant and RLS applies.
+-- A row whose embedding failed waits until embed_after, so it cannot fill the head
+-- of the queue.
 CREATE FUNCTION onemem.pending_work(kind text, max_rows integer) RETURNS TABLE(tenant_id text, user_id text, id text)
 LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'onemem', 'pg_temp'
@@ -817,6 +974,7 @@ BEGIN
      WHERE f.embedding IS NULL
        AND f.valid_to IS NULL
        AND f.tx_to IS NULL
+       AND (f.embed_after IS NULL OR f.embed_after <= now())
      ORDER BY f.created_at
      LIMIT greatest(max_rows, 0);
 END $$;
@@ -831,10 +989,17 @@ AS $$
       SELECT s.tenant_id::text, coalesce(s.user_id::text, ''), 'skill'::text AS kind, s.id::text, s.created_at
         FROM onemem.skills s
        WHERE s.embedding IS NULL AND s.status <> 'deprecated'
+         AND (s.embed_after IS NULL OR s.embed_after <= now())
       UNION ALL
       SELECT p.tenant_id::text, coalesce(p.user_id::text, ''), 'procedure'::text, p.id::text, p.created_at
         FROM onemem.procedures p
        WHERE p.embedding IS NULL AND p.status <> 'deprecated'
+         AND (p.embed_after IS NULL OR p.embed_after <= now())
+      UNION ALL
+      SELECT d.tenant_id::text, d.user_id::text, 'decision'::text, d.id::text, d.created_at
+        FROM onemem.decisions d
+       WHERE d.embedding IS NULL AND d.status IN ('accepted', 'proposed')
+         AND (d.embed_after IS NULL OR d.embed_after <= now())
     ) AS w (tenant_id, user_id, kind, id, created_at)
    ORDER BY w.created_at
    LIMIT greatest(max_rows, 0)
@@ -991,62 +1156,6 @@ AS $$
   RETURNING id;
 $$;
 
-CREATE FUNCTION onemem.purge_short_retention(p_tenant uuid, p_before timestamptz, p_batch integer) RETURNS TABLE(facts bigint, events bigint)
-LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'onemem', 'pg_temp'
-AS $$
-DECLARE
-  f bigint := 0;
-  e bigint := 0;
-BEGIN
-  WITH batch AS (
-    SELECT ctid FROM onemem.memory_facts
-     WHERE tenant_id = p_tenant
-       AND created_at < p_before
-       AND coalesce(privacy->>'retention_class', '') = 'short'
-       AND statement IS DISTINCT FROM '[REDACTED]'
-     ORDER BY created_at
-     LIMIT greatest(1, p_batch)
-  )
-  UPDATE onemem.memory_facts m
-     SET statement = '[REDACTED]',
-         embedding = NULL,
-         embedding_model = NULL,
-         extra = '{}'::jsonb,
-         privacy = coalesce(m.privacy, '{}'::jsonb) ||
-                   jsonb_build_object('redacted', true, 'redacted_at', now()),
-         updated_at = now()
-    FROM batch WHERE m.ctid = batch.ctid;
-  GET DIAGNOSTICS f = ROW_COUNT;
-
-  WITH batch AS (
-    SELECT ctid FROM onemem.events
-     WHERE tenant_id = p_tenant
-       AND received_at < p_before
-       AND coalesce(privacy->>'retention_class', '') = 'short'
-       AND content IS DISTINCT FROM '[REDACTED]'
-     ORDER BY received_at
-     LIMIT greatest(1, p_batch)
-  )
-  UPDATE onemem.events ev
-     SET content = '[REDACTED]',
-         content_ref = NULL,
-         content_bytes = 0,
-         content_sha256 = NULL,
-         tool = NULL,
-         note = NULL,
-         decision = NULL,
-         session = NULL,
-         extra = '{}'::jsonb,
-         privacy = coalesce(ev.privacy, '{}'::jsonb) ||
-                   jsonb_build_object('redacted', true, 'redacted_at', now())
-    FROM batch WHERE ev.ctid = batch.ctid;
-  GET DIAGNOSTICS e = ROW_COUNT;
-
-  RETURN QUERY SELECT f, e;
-END
-$$;
-
 CREATE FUNCTION onemem.tenants_due_for_purge(p_older_than interval, p_limit integer DEFAULT 100) RETURNS TABLE(tenant_id uuid)
 LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'onemem', 'pg_temp'
@@ -1055,11 +1164,13 @@ AS $$
   FROM onemem.memory_facts f
   WHERE f.privacy->>'retention_class' = 'short'
     AND f.created_at < now() - p_older_than
+    AND f.statement <> '[REDACTED]'
   UNION
   SELECT DISTINCT e.tenant_id
   FROM onemem.events e
   WHERE e.privacy->>'retention_class' = 'short'
     AND e.received_at < now() - p_older_than
+    AND e.content IS DISTINCT FROM '[REDACTED]'
   ORDER BY 1
   LIMIT greatest(1, p_limit)
 $$;
@@ -1083,6 +1194,10 @@ END $$;
 -- ---------------------------------------------------------------------------
 -- 9. Row-level security
 -- ---------------------------------------------------------------------------
+-- FORCE applies the policies to the table owner too. The definer functions and the
+-- administration commands run as the owner and work across tenants, so the owner
+-- gets a policy of its own. It is granted to onemem_owner and not to the owner's
+-- login, whose name differs between a database and its restored copy.
 DO $$
 DECLARE t text;
 BEGIN
@@ -1098,6 +1213,8 @@ BEGIN
     EXECUTE format('CREATE POLICY tenant_isolation ON onemem.%I
                     USING (tenant_id = onemem.current_tenant())
                     WITH CHECK (tenant_id = onemem.current_tenant())', t);
+    EXECUTE format('CREATE POLICY owner_access ON onemem.%I TO onemem_owner
+                    USING (true) WITH CHECK (true)', t);
   END LOOP;
 END $$;
 
@@ -1106,6 +1223,7 @@ ALTER TABLE onemem.tenants FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON onemem.tenants
   USING (id = onemem.current_tenant())
   WITH CHECK (id = onemem.current_tenant());
+CREATE POLICY owner_access ON onemem.tenants TO onemem_owner USING (true) WITH CHECK (true);
 
 -- No policy and no grant: only the owner reads these. RLS is not forced, because
 -- that would also hide the rows from the resolver functions.
@@ -1120,17 +1238,22 @@ GRANT USAGE ON SCHEMA onemem TO onemem_app, onemem_readonly;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA onemem TO onemem_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA onemem TO onemem_app;
 GRANT SELECT ON ALL TABLES IN SCHEMA onemem TO onemem_readonly;
-ALTER DEFAULT PRIVILEGES IN SCHEMA onemem GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO onemem_app;
-ALTER DEFAULT PRIVILEGES IN SCHEMA onemem GRANT USAGE, SELECT ON SEQUENCES TO onemem_app;
-ALTER DEFAULT PRIVILEGES IN SCHEMA onemem GRANT SELECT ON TABLES TO onemem_readonly;
+-- There are no default privileges: a dump would name the owner's login in them, and
+-- a later migration has to say what the application may do with its table.
 
 REVOKE ALL ON onemem.tenant_links, onemem.user_links, onemem.api_tokens FROM onemem_app;
+-- The server checks these two at startup; only the owner changes them.
+REVOKE INSERT, UPDATE, DELETE ON onemem.schema_migrations, onemem.index_meta FROM onemem_app;
+-- Membership is access, so only an administrator changes it. The server may record
+-- a group that a credential vouched for.
+REVOKE INSERT, UPDATE, DELETE ON onemem.group_members FROM onemem_app;
+REVOKE UPDATE, DELETE ON onemem.groups FROM onemem_app;
 
--- Append-only: history is never edited. The payload columns stay writable for
--- encryption at rest.
+-- Append-only: history is never edited; only onemem.redact_events clears it. A row
+-- lock needs the UPDATE privilege on some column, and forget locks the events it
+-- redacts.
 REVOKE UPDATE, DELETE ON onemem.events, onemem.audit_log FROM onemem_app;
-GRANT UPDATE (content, content_ref, content_bytes, content_sha256, privacy)
-  ON onemem.events TO onemem_app;
+GRANT UPDATE (privacy) ON onemem.events TO onemem_app;
 
 -- PostgreSQL grants EXECUTE to PUBLIC by default. The definer functions cross the
 -- tenant boundary, so only the application role may call them.

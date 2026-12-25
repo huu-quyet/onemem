@@ -36,6 +36,18 @@ func (s *Store) PutProfile(ctx context.Context, scope domain.Scope, in domain.Pr
 
 	var out domain.Profile
 	err := s.withTenant(ctx, scope, func(tx pgx.Tx) error {
+		// The caller read the turns earlier; one forgotten since must not come
+		// back through the profile.
+		src, err := lockEvidence(ctx, tx, scope, in.SourceEventIDs)
+		if err != nil {
+			return err
+		}
+		if src.redacted {
+			return domain.ErrForgottenSource
+		}
+		if _, err := lockUser(ctx, tx, scope); err != nil {
+			return err
+		}
 		var version int
 		if err := tx.QueryRow(ctx, `
 			SELECT COALESCE(MAX(version), 0) + 1

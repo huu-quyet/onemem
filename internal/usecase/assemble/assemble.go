@@ -242,14 +242,17 @@ func renderFacts(facts []Fact, cap, topK int) string {
 	if limit <= 0 {
 		limit = len(facts)
 	}
-	for i, f := range facts {
-		if i >= limit {
+	kept := 0
+	for _, f := range facts {
+		if kept >= limit {
 			break
 		}
 		item := MemoryBlock(f.Kind, f.ID, f.Provenance, f.Content)
 		if tokens.Estimate(b.String())+tokens.Estimate(item) > cap {
-			break
+			// One long fact must not keep the shorter ones after it out.
+			continue
 		}
+		kept++
 		if b.Len() > 0 {
 			b.WriteString("\n")
 		}

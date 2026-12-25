@@ -61,6 +61,28 @@ func RunMemoryModel(t *testing.T, open Factory) {
 		if _, found, err := st.ActiveProfile(ctx, other); err != nil || found {
 			t.Fatalf("profile leaked to another agent: found=%v err=%v", found, err)
 		}
+
+		everyAgent := scope
+		everyAgent.AgentID = ""
+		shared, err := st.PutProfile(ctx, everyAgent, domain.ProfileInput{
+			Content: []byte(`{"language":"vi"}`), Rendered: "- language: vi\n",
+		})
+		if err != nil {
+			t.Fatalf("put the user's profile: %v", err)
+		}
+		for name, want := range map[string]struct {
+			scope domain.Scope
+			id    string
+		}{
+			"an agent without its own profile gets the user's": {other, shared.ID},
+			"an agent's own profile wins":                      {scope, second.ID},
+			"no agent gets the user's, not an agent's":         {everyAgent, shared.ID},
+		} {
+			got, found, err := st.ActiveProfile(ctx, want.scope)
+			if err != nil || !found || got.ID != want.id {
+				t.Fatalf("%s: got %q found=%v err=%v, want %q", name, got.ID, found, err, want.id)
+			}
+		}
 	})
 
 	t.Run("decisions carry server confirmation and project scope", func(t *testing.T) {

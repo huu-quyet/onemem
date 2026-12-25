@@ -3,12 +3,13 @@ package postgres
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/huu-quyet/onemem/internal/domain"
+	"github.com/huu-quyet/onemem/internal/domain/identity"
 )
 
 func scimScope(tenantID string) domain.Scope {
@@ -24,15 +25,23 @@ func scanScimUser(row pgx.Row) (domain.ScimUser, error) {
 	return u, err
 }
 
-// ListScimUsers returns the tenant's human users, oldest first.
-func (s *Store) ListScimUsers(ctx context.Context, tenantID string) ([]domain.ScimUser, error) {
-	var out []domain.ScimUser
-	err := s.withTenant(ctx, scimScope(tenantID), func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			SELECT `+scimUserColumns+`
+// ListScimUsers returns one page of the tenant's human users, oldest first, and
+// how many match in total.
+func (s *Store) ListScimUsers(ctx context.Context, tenantID string, q domain.ScimQuery) ([]domain.ScimUser, int, error) {
+	const match = `
 			  FROM onemem.users
 			 WHERE tenant_id = $1 AND kind = 'user'
-			 ORDER BY created_at, id`, tenantID)
+			   AND ($2 = '' OR external_ref = $2 OR external_ref = $3)
+			   AND ($4 = '' OR lower(display_name) = lower($4))`
+	var out []domain.ScimUser
+	total := 0
+	err := s.withTenant(ctx, scimScope(tenantID), func(tx pgx.Tx) error {
+		args := []any{tenantID, q.ExternalID, identity.JITRef(q.Issuer, q.ExternalID), q.UserName}
+		if err := tx.QueryRow(ctx, "SELECT count(*)"+match, args...).Scan(&total); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, "SELECT "+scimUserColumns+match+`
+			 ORDER BY created_at, id OFFSET $5 LIMIT $6`, append(args, max(q.StartIndex-1, 0), max(q.Count, 0))...)
 		if err != nil {
 			return err
 		}
@@ -46,7 +55,7 @@ func (s *Store) ListScimUsers(ctx context.Context, tenantID string) ([]domain.Sc
 		}
 		return rows.Err()
 	})
-	return out, err
+	return out, total, err
 }
 
 // ScimUserByID returns one human user in the tenant.
@@ -67,32 +76,63 @@ func (s *Store) ScimUserByID(ctx context.Context, tenantID, id string) (domain.S
 	return u, err
 }
 
-// CreateScimUser inserts a human user and, when issuer is set, the link that
-// lets a federated token resolve to it. externalId is the IdP's immutable id and
-// becomes the user's external_ref.
-func (s *Store) CreateScimUser(ctx context.Context, tenantID, externalID, userName, issuer string) (domain.ScimUser, error) {
+// CreateScimUser makes a person manageable by the identity provider. externalID
+// is the provider's immutable id and becomes the user's external_ref.
+//
+// Someone who logged in before SCIM knew them already has a user, made by JIT
+// provisioning for the same issuer and id. That user is returned: a second one
+// would leave the login on a row SCIM cannot disable. It keeps its external_ref,
+// because services address users by it, and stays disabled if it was. Any other
+// user holding the external id is a conflict.
+func (s *Store) CreateScimUser(ctx context.Context, tenantID, issuer, externalID, userName string, active bool) (domain.ScimUser, error) {
 	var u domain.ScimUser
-	id := uuid.Must(uuid.NewV7()).String()
 	err := s.withTenant(ctx, scimScope(tenantID), func(tx pgx.Tx) error {
-		row := tx.QueryRow(ctx, `
-			INSERT INTO onemem.users (id, tenant_id, external_ref, display_name, kind)
-			VALUES ($1,$2,$3,$4,'user')
-			RETURNING `+scimUserColumns, id, tenantID, externalID, userName)
-		var err error
-		u, err = scanScimUser(row)
-		if err != nil {
+		var linked *string
+		if err := tx.QueryRow(ctx, "SELECT onemem.scim_linked_user($1,$2,$3)::text",
+			tenantID, issuer, externalID).Scan(&linked); err != nil {
 			return err
 		}
-		if issuer != "" {
-			if _, err := tx.Exec(ctx, `SELECT onemem.link_scim_user($1,$2,$3,$4)`,
-				tenantID, issuer, externalID, id); err != nil {
-				return fmt.Errorf("link scim user: %w", err)
+		if linked != nil {
+			row := tx.QueryRow(ctx, `
+				UPDATE onemem.users
+				   SET display_name = $4,
+				       disabled_at = CASE WHEN $5 THEN disabled_at ELSE coalesce(disabled_at, now()) END
+				 WHERE tenant_id = $1 AND id = $2 AND kind = 'user' AND external_ref = $3
+				RETURNING `+scimUserColumns, tenantID, *linked, identity.JITRef(issuer, externalID), userName, active)
+			var err error
+			if u, err = scanScimUser(row); errors.Is(err, pgx.ErrNoRows) {
+				return domain.ErrScimConflict
+			} else if err != nil {
+				return err
 			}
+			return appendAuditTx(ctx, tx, tenantID, "system", "scim", "user.scim.adopt", "user", u.ID,
+				map[string]any{"issuer": issuer})
+		}
+
+		id := uuid.Must(uuid.NewV7()).String()
+		row := tx.QueryRow(ctx, `
+			INSERT INTO onemem.users (id, tenant_id, external_ref, display_name, kind, disabled_at)
+			VALUES ($1,$2,$3,$4,'user', CASE WHEN $5 THEN NULL ELSE now() END)
+			RETURNING `+scimUserColumns, id, tenantID, externalID, userName, active)
+		var err error
+		if u, err = scanScimUser(row); err != nil {
+			return scimConflict(err)
+		}
+		if _, err := tx.Exec(ctx, "SELECT onemem.link_scim_user($1,$2,$3,$4)", tenantID, issuer, externalID, id); err != nil {
+			return scimConflict(err)
 		}
 		return appendAuditTx(ctx, tx, tenantID, "system", "scim", "user.scim.create", "user", id,
 			map[string]any{"issuer": issuer})
 	})
 	return u, err
+}
+
+func scimConflict(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return domain.ErrScimConflict
+	}
+	return err
 }
 
 // UpdateScimUser replaces the mutable attributes. externalId is immutable and

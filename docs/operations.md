@@ -1,168 +1,149 @@
-# Operations — deploy, migrate, backup, doctor
+# Operations
 
-**Status:** P0 shipped; P1 in delivery · **Decisions:** Q18 (config/policy), PostgreSQL only in every mode (2026-12-22; supersedes the SQLite parts of Q11/Q17/Q19)
-**Related:** [architecture.md](architecture.md), [api.md](api.md), [identity-modes.md](identity-modes.md), [configuration.md](configuration.md), [testing.md](testing.md)
+This page is for the person who runs a OneMem server: installing it, upgrading
+it, backing it up, and responding when something breaks.
 
----
+**Related:** [configuration.md](configuration.md) (every setting),
+[identity-modes.md](identity-modes.md) (choosing how people and services log in),
+[api.md](api.md) (what clients call).
 
-## 1. One binary, three ways to run
+## 1. The binary
+
+OneMem ships as one binary, `onemem`. It has a server mode and several
+administration commands. Run `onemem --help` and `onemem <command> --help` for
+the flags of each command.
 
 ```text
-onemem serve     # HTTP server
-onemem migrate   # apply schema
-onemem doctor    # health check
-onemem policy    # apply/show memory policy (server)
-onemem export    # export Markdown/JSON (local)
-onemem version
+onemem serve     HTTP API, MCP endpoint and background workers
+onemem migrate   apply the database schema
+onemem doctor    check the installation
+onemem policy    show and apply memory policy on a server
+onemem export    write a readable copy of memory (embedded mode)
+onemem version   print the version
 ```
 
-- No other runtime needed (no Node/Python) for the core.
-- PostgreSQL 16 + pgvector is the only storage engine, in every mode. The hub uses `pgx/v5`; no ORM, no CGO.
-
----
+The only runtime dependency is PostgreSQL 16 with the pgvector extension. Every
+deployment mode uses the same database.
 
 ## 2. Configuration
 
-Process config: **flag > env > default**. Do not read `.env` automatically in production. Memory policy is a separate plane: local `onemem.json`, server `tenant_policies` — see [configuration.md](configuration.md).
+All settings are environment variables or `serve` flags. The full list, with
+defaults, is in [configuration.md](configuration.md#2-process-settings). Two
+rules matter for operations:
 
-| Variable | Required | Default | Meaning |
-|---|---|---|---|
-| `ONEMEM_AUTH_MODE` | Yes | — | `embedded` \| `federated` \| `hub_managed` |
-| `ONEMEM_LISTEN_ADDR` | No | `127.0.0.1:8080` | HTTP address |
-| `ONEMEM_DB_URL` | Yes | — | `postgres://...`; required in every mode, `--db-url` overrides it |
-| `ONEMEM_DATA_DIR` | No | `~/.onemem` | Local working directory; `doctor` checks that it is writable and has free space. Holds no database |
-| `ONEMEM_POLICY_FILE` | No | `./onemem.json` (walk-up) | Memory policy used for a tenant without a `tenant_policies` row |
-| `ONEMEM_TENANT_SLUG` | Embedded | `local` | Tenant slug; resolved to UUID at start |
-| `ONEMEM_USER_EXTERNAL_REF` | Embedded | `local` | User external ref; resolved to UUID at start |
-| `ONEMEM_JWT_ISSUER` | Federated | — | Accepted `iss` |
-| `ONEMEM_JWT_AUDIENCE` | Federated | `onemem` | `aud` |
-| `ONEMEM_JWKS_URL` | Federated | — | JWKS endpoint |
-| `ONEMEM_JIT_PROVISIONING` | No | `true` | Auto-create tenant/user links |
-| `ONEMEM_JIT_TENANT_REGEX` | No | — | Allowlist of tenant claims that JIT may provision; anything else is `jit_denied`. The whole claim must match |
-| `ONEMEM_SCIM_TOKEN` | No | — | Federated only; bearer for `/scim/v2/*` |
-| `ONEMEM_SCIM_TENANT` / `ONEMEM_SCIM_ISSUER` | SCIM | — | Tenant slug and issuer the SCIM bearer is bound to |
-| `ONEMEM_ENCRYPTION_ENABLED` | No | `false` | Seal non-indexed blobs (`events.extra`) with AES-GCM |
-| `ONEMEM_ENCRYPTION_KEY` | Encryption | — | 32-byte master key, standard or raw-url base64 |
-| `ONEMEM_CACHE_DRIVER` | No | `auto` | `auto` \| `bbolt` \| `lru` \| `none`; `redis` is refused at startup |
-| `ONEMEM_REDIS_URL` | No | — | Reserved; there is no Redis driver yet |
-| `ONEMEM_CACHE_DIR` | No | `~/.cache/onemem` | bbolt/LMDB |
-| `ONEMEM_LLM_*` / `ONEMEM_EMBEDDING_*` / `ONEMEM_RERANK_*` | No | off | Model endpoints: `BASE_URL`, `MODEL`, `API_KEY` or `API_KEY_FILE`, and tuning ([local-dev-models.md](local-dev-models.md)); do not log keys |
-| `ONEMEM_LOG_LEVEL` | No | `info` | `debug` \| `info` \| `warn` \| `error` |
-| `ONEMEM_LOG_FORMAT` | No | `json` | `json` \| `text` |
-| `ONEMEM_MAX_BODY_BYTES` | No | `8388608` | 8 MiB |
-| `ONEMEM_EXTRACT_ENABLED` | No | `true` | Enable extractor |
-| `ONEMEM_PII_REDACTION` | No | `off` | `off` \| `basic` |
-| `ONEMEM_RATE_LIMIT_ENABLED` | No | `true` | Enable the `/v1/*` token buckets |
-| `ONEMEM_RATE_LIMIT_IP_RPS` / `ONEMEM_RATE_LIMIT_IP_BURST` | No | `50` / `100` | Pre-auth bucket per client IP |
-| `ONEMEM_RATE_LIMIT_USER_RPS` / `ONEMEM_RATE_LIMIT_USER_BURST` | No | `20` / `40` | Authenticated bucket per `(tenant,user)` |
-| `ONEMEM_SHUTDOWN_TIMEOUT` | No | `15s` | Graceful shutdown |
-| `ONEMEM_METRICS_ADDR` | No | empty (off) | `host:port` for the separate `/metrics` listener (§7.2) |
-| `ONEMEM_OTLP_ENDPOINT` | No | empty (off) | http(s) URL of an OTLP/HTTP trace collector (§7.2) |
-| `ONEMEM_TRUSTED_PROXIES` | No | empty (trust none) | Comma-separated proxy CIDRs whose `X-Forwarded-For` is used for per-IP rate limits |
-
-**Invariant:** `ONEMEM_AUTH_MODE=embedded` binds loopback only; if `ONEMEM_LISTEN_ADDR` is not loopback → refuse to start (unless `ONEMEM_ALLOW_INSECURE_EMBEDDED=1`, used for testing).
-
-**DB role:** the server opens the pool then runs `SET ROLE onemem_app` on every connection (`AfterConnect`) and keeps that role for the life of the connection; business queries must have `current_user = onemem_app`. `onemem_app` is `NOLOGIN` in the DDL; migration and bootstrap use the owner role. Do not use a superuser for business queries. In `federated` and `hub_managed`, `serve` refuses an owner DSN (a session with `SUPERUSER`/`BYPASSRLS`, or `ONEMEM_ADMIN_DB_URL` equal to `ONEMEM_DB_URL`); in `embedded` it is allowed and `doctor` only warns; `onemem doctor` shows `session_user`/`current_user` and flags a shared or owner login.
-
----
+- In the `federated` and `hub_managed` modes the server connects as a restricted
+  login. It refuses a superuser, a login
+  that bypasses row level security, and a login that owns the schema. Use the
+  owner connection only for migrations and administration. The `embedded` mode
+  accepts an owner login, and `onemem doctor` warns about it.
+- Keep secrets, such as the database password, token keys and the encryption key,
+  in your secret store or environment. Do not put them in files that are
+  committed to version control.
 
 ## 3. Deploy
 
-### 3.1 Local / desktop (`embedded`)
+Pick the setup that matches your situation. All three use the same binary and
+the same schema.
+
+| Situation | Setup | Auth mode |
+|---|---|---|
+| One person on one machine | [3.1 Local](#31-local-or-desktop-embedded) | `embedded` |
+| A team on one virtual machine | [3.2 Docker Compose](#32-one-virtual-machine-with-docker-compose) | `hub_managed` or `federated` |
+| A team with a managed database | [3.3 Binary with managed PostgreSQL](#33-one-virtual-machine-with-managed-postgresql) | `hub_managed` or `federated` |
+
+### 3.1 Local or desktop (embedded)
 
 ```bash
-docker run -d --name onemem-pg -e POSTGRES_PASSWORD=... \
+docker run -d --name onemem-pg -e POSTGRES_PASSWORD=change-me \
   -p 127.0.0.1:5432:5432 -v onemem-pg:/var/lib/postgresql/data pgvector/pgvector:0.8.7-pg16
 
-export ONEMEM_DB_URL='postgres://postgres:...@127.0.0.1:5432/postgres?sslmode=disable'
+export ONEMEM_DB_URL='postgres://postgres:change-me@127.0.0.1:5432/postgres?sslmode=disable'
 onemem migrate
-ONEMEM_AUTH_MODE=embedded \
-ONEMEM_POLICY_FILE=./onemem.json \
-onemem serve
+ONEMEM_AUTH_MODE=embedded ONEMEM_POLICY_FILE=./onemem.json onemem serve
 ```
 
-- One local identity, loopback only, no token. `migrate` seeds the tenant and user `local`, which are the defaults of `ONEMEM_TENANT_SLUG` and `ONEMEM_USER_EXTERNAL_REF`.
-- Any PostgreSQL 16 with pgvector works; Docker is only the shortest way to get one.
-- Same schema, `onemem_app` role and forced RLS as the server modes. The owner DSN above is accepted in `embedded`; `doctor` reports it as a warning.
+- The server listens on loopback only and needs no token.
+- `migrate` creates the embedded tenant and user, both named `local`.
+- Any PostgreSQL 16 server with pgvector works. Docker is only the quickest way to get one.
 
-### 3.2 One VM, Docker Compose (`federated`/`hub_managed`)
+### 3.2 One virtual machine with Docker Compose
 
-```yaml
-services:
-  postgres:
-    image: pgvector/pgvector:0.8.7-pg16
-    environment:
-      POSTGRES_DB: onemem
-      POSTGRES_USER: onemem
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U onemem -d onemem"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-  migrate:                      # one-shot; serve never migrates by itself
-    image: ghcr.io/huu-quyet/onemem:0.0.1
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      ONEMEM_DB_URL: postgres://onemem:${POSTGRES_PASSWORD}@postgres:5432/onemem?sslmode=disable
-    command: ["migrate"]
-    restart: "no"
-  onemem:
-    image: ghcr.io/huu-quyet/onemem:0.0.1
-    depends_on:
-      postgres:
-        condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
-    environment:
-      ONEMEM_AUTH_MODE: federated
-      ONEMEM_DB_URL: postgres://onemem:${POSTGRES_PASSWORD}@postgres:5432/onemem?sslmode=disable
-      ONEMEM_LISTEN_ADDR: 0.0.0.0:8080
-      ONEMEM_JWT_ISSUER: https://idp.example.com
-      ONEMEM_JWT_AUDIENCE: onemem
-      ONEMEM_JWKS_URL: https://idp.example.com/.well-known/jwks.json
-    ports:
-      - "127.0.0.1:8080:8080"
-volumes:
-  pgdata:
+The file [`deploy/compose/compose.yaml`](../deploy/compose/compose.yaml) starts
+three services: PostgreSQL, a one-shot `migrate` job that runs as the database
+owner, and `onemem`, which connects as the restricted login `onemem_serve` after
+the migration succeeds. The API is published on `127.0.0.1:8080`. Put a reverse
+proxy with TLS in front of it.
+
+Create the files Compose reads. None of them is committed to the repository.
+
+```bash
+cd deploy/compose
+# .env: read by Compose only. Set the two database passwords and the auth mode.
+#   POSTGRES_PASSWORD=...          letters, digits, "-", "." and "_" only
+#   ONEMEM_SERVE_PASSWORD=...      same rule
+#   ONEMEM_AUTH_MODE=hub_managed   or federated; default is federated
+#   For federated also: ONEMEM_JWKS_URL, ONEMEM_JWT_ISSUER, ONEMEM_JWT_AUDIENCE
+# onemem.env: optional. Other server settings, such as ONEMEM_LOG_LEVEL.
+docker compose up -d --build
 ```
 
-- `deploy/compose/compose.yaml` also carries a `build:` section, so `docker compose up --build` works from a clean checkout without a published image.
-- `hub_managed` bootstrap: `tenant`/`user`/`token` commands need `ONEMEM_AUTH_MODE=hub_managed` in their environment and the owner DSN, e.g. `docker compose run --rm --no-deps -e ONEMEM_AUTH_MODE=hub_managed migrate tenant create --db-url "$DSN" --slug acme --name Acme`.
-- `serve` refuses a superuser login in these modes, and the `POSTGRES_USER` of the `postgres` image is one. After `migrate` has created the roles, add a dedicated login (`CREATE ROLE onemem_serve LOGIN NOINHERIT PASSWORD '...'; GRANT onemem_app, onemem_readonly TO onemem_serve;`) and use it in the `onemem` service's `ONEMEM_DB_URL`; keep the owner for `migrate`.
-- TLS terminates at the reverse proxy (Caddy/Nginx) or LB; onemem does not manage certs in P0.
-- `sslmode=disable` only inside the Compose private network; managed PG uses `sslmode=require`.
-- Do not publish PG externally.
+- A password becomes part of a database URL. Use only the characters listed above.
+- Do not publish PostgreSQL outside the Compose network.
+- `init-roles.sh` creates the restricted login when the database volume is first
+  created. If you change the serve password later, change it in the database too.
+- For `hub_managed`, create the first tenant and user with the owner connection,
+  then issue a token. See [identity-modes.md](identity-modes.md#43-hub-managed).
+  The command runs the same image with the owner connection string:
 
-### 3.3 One VM + managed PG
+  ```bash
+  docker compose run --rm --no-deps -e ONEMEM_AUTH_MODE=hub_managed migrate \
+    tenant create --db-url "$OWNER_DSN" --slug acme --name Acme
+  ```
+
+### 3.3 One virtual machine with managed PostgreSQL
 
 ```bash
 ONEMEM_AUTH_MODE=federated \
-ONEMEM_DB_URL='postgres://onemem:...@db.example.com:5432/onemem?sslmode=require' \
+ONEMEM_DB_URL='postgres://onemem_serve:...@db.example.com:5432/onemem?sslmode=require' \
 ONEMEM_JWKS_URL='https://idp.example.com/.well-known/jwks.json' \
+ONEMEM_JWT_ISSUER='https://idp.example.com' \
 onemem serve
 ```
 
-- Run under systemd; `Restart=on-failure`; `NoNewPrivileges=true`; `ProtectSystem=strict`; `ReadWritePaths=/var/lib/onemem`.
-- One instance in P0; multiple instances need a shared cache (no driver yet) and consideration of an advisory lock for migration.
+- Run the server under a service manager. [`deploy/systemd/onemem.service`](../deploy/systemd/onemem.service)
+  is a hardened example. It runs migrations before start and stores the cache in
+  `/var/cache/onemem`.
+- Run one server process per database. A second process refuses to start while
+  the first holds the database lock.
+- Create the schema owner and the serving login once. The restore and role
+  script [`scripts/roles.sql`](../scripts/roles.sql) creates the roles that the
+  schema needs. Migrate with the owner connection, then serve with the restricted
+  login.
+
+  ```bash
+  psql "$ADMIN_DSN" -c 'CREATE DATABASE onemem OWNER onemem_admin'
+  psql "$ADMIN_DSN_ON_ONEMEM" -v owner=onemem_admin -f scripts/roles.sql
+  ONEMEM_DB_URL="$OWNER_DSN" onemem migrate
+  psql "$ADMIN_DSN" -c "CREATE ROLE onemem_serve LOGIN NOINHERIT PASSWORD '...'" \
+    -c 'GRANT onemem_app, onemem_readonly TO onemem_serve'
+  ```
+
+- A role with `CREATEROLE` can let `migrate` create the roles itself. It still
+  needs the `vector` extension installed.
 
 ### 3.4 Kubernetes
 
-- Only when HA is needed; not required in P0.
-- Deployment with 2+ replicas behind an LB; managed PG; caches are per replica until a Redis driver exists; readiness `/readyz`.
-- `PodDisruptionBudget`, `topologySpreadConstraints`; do not run migrations automatically inside the pod (separate Job).
+Use Kubernetes only when you need it for scheduling or isolation. OneMem does not
+need it for availability: one database supports one running server, and a second
+server refuses to start while the first holds the lock. Run one replica, use a
+recreate rollout strategy, run migrations as a separate job, and point the
+readiness probe at `/readyz`.
 
-### 3.5 One VM/tenant (appliance)
+### 3.5 One virtual machine per tenant
 
-- `embedded` if exactly **one user**; `federated`/`hub_managed` if SSO/multiple users. PostgreSQL in both cases.
-- Same binary; different config; backup per tenant.
-- One database per VM; do not point two appliances at the same database.
-
----
+Use `embedded` for a single user and `federated` or `hub_managed` for several
+users or single sign-on. Each machine needs its own database. Do not point two
+servers at one database.
 
 ## 4. Migrate
 
@@ -171,328 +152,259 @@ ONEMEM_DB_URL=postgres://... onemem migrate
 onemem migrate --db-url postgres://...   # same, as a flag
 ```
 
-- Uses the owner DSN; the schema is one file, `internal/adapter/postgres/migrate/sql/0001_init.sql`.
-- `pg_advisory_lock(hashtext('onemem:migrate'))`; run each version in a transaction; write `schema_migrations(version, applied_at)`.
-- Idempotent: version already present → skip; never edit a released migration file.
-- P0 has **no down migration**; rollback = restore backup + run the old binary.
-- Before migrate: backup; check disk space; log the version; do not migrate while `doctor` is running.
+- Migration uses the owner connection. The order is `--db-url`, then
+  `ONEMEM_ADMIN_DB_URL`, then `ONEMEM_DB_URL`.
+- Running `migrate` again on a migrated database does nothing.
+- The schema is one file, `0001_init.sql`, in the repository's migration directory.
+  Later schema changes are added as new numbered files, so an existing database
+  upgrades in order.
+- There is no automatic rollback. To go back, restore a backup and start the older binary.
+- Run `migrate` as a deploy step before the server starts. The server does not
+  migrate itself, so replicas cannot race each other. A server on an old schema
+  answers `/readyz` with `schema: stale` until you migrate.
 
-**When to run:** a deploy job before starting the app; do not self-migrate in `serve` (avoids races between replicas). `serve` checks the schema version and refuses if it does not match.
+Before you migrate, take a backup, check the free disk space and read the
+changelog for the new version.
 
-### 4.1 Memory policy (server)
+### 4.1 Memory policy on a server
 
 ```bash
 onemem policy apply --tenant acme --file ./onemem.json
 onemem policy show --tenant acme
 ```
 
-- Validate against the same `onemem.json` schema; store in `tenant_policies(policy jsonb, policy_version, updated_at, updated_by)`.
-- Same hash → no-op; new policy → `policy_version` changes, cache C2/C3/C6 miss; running servers pick it up within 5 s.
-- No admin HTTP; the API does not accept policy from the client.
-- `embedded` normally uses the `--policy` file; a `tenant_policies` row for its tenant, if one is applied, wins over the file.
+The policy rules and the project policy commands are in
+[configuration.md](configuration.md#6-applying-a-policy-to-a-server).
 
----
+## 5. Backup and restore
 
-## 5. Backup / restore
+### 5.1 PostgreSQL
 
-### 5.1 PG
+The script [`scripts/backup-restore.sh`](../scripts/backup-restore.sh) wraps
+`pg_dump` and `pg_restore`:
 
 ```bash
-pg_dump --format=custom --no-owner --file=onemem-$(date +%F).dump "$ONEMEM_DB_URL"
-pg_restore --clean --if-exists --no-owner --dbname="$ONEMEM_DB_URL" onemem-2026-11-03.dump
+scripts/backup-restore.sh backup --pg "$OWNER_DSN" ./backups
+scripts/backup-restore.sh restore --pg "$OWNER_DSN" ./backups/onemem-<timestamp>.dump
 ```
 
-- `ONEMEM_DB_URL` here is the owner/admin DSN, not the serving login: forced RLS stops `onemem_app` members from dumping every tenant.
-- Daily backup + before migrate; keep 7–30 days (per tenant).
-- PITR if WAL archiving is available; P0 may only have nightly dumps.
-- Test restore monthly; measure RTO.
+- Use the owner connection. The serving login cannot read every tenant through
+  row level security, so a dump made with it would be incomplete. The script
+  refuses that login.
+- A dump does not contain roles. The restore creates the missing roles and the
+  `vector` extension first, so the restored tables are usable. If the owner
+  cannot create roles, run `scripts/roles.sql` as an administrator before the restore.
+- A restore runs in one transaction. It either replaces the `onemem` schema
+  completely or changes nothing.
+- A new cluster also needs the serving login created again, because its
+  password is not in the dump.
+- Keep backups for 7 to 30 days. Take one daily and one before every migration.
+- Test the restore regularly. [`scripts/restore-drill.sh`](../scripts/restore-drill.sh)
+  is a starting point for that.
 
 ### 5.2 Embedded mode
 
-The same `pg_dump`/`pg_restore` procedure as §5.1; there is no file-level backup. `scripts/backup-restore.sh backup --pg DSN OUTDIR` and `restore --pg DSN FILE` wrap both commands.
+Back up the same way, from the same database. Embedded mode has no separate
+file to copy.
 
-### 5.3 What is lost on restore
+### 5.3 What a restore loses
 
-- Event/journal: events after the backup are lost → that memory cannot be rebuilt.
-- Cache: lost, rebuilds itself.
-- `epoch_cold/hot` lives in the DB → restored with it.
-- Audit: restored with it; there is no audit outside the DB in P0.
+- Events written after the backup are gone, and the memory they held cannot be rebuilt.
+- The cache is lost and rebuilds itself.
+- Audit rows, tenant and token state, and policies are restored with the database.
 
-### 5.4 Export (local)
+### 5.4 Export is not a backup
 
-```bash
-onemem export --format markdown --out ./exports   # ONEMEM_AUTH_MODE=embedded
-```
-
-- Read-only; no import in P0; not a backup (does not carry enough event/journal to restore).
-- `rg` over `exports/` is debugging, **not** used in `/v1/recall`.
-- Export does not replace `pg_dump`; the backup is still the restore source.
-
----
+`onemem export --format markdown --out ./exports` writes readable files for
+people to read or search. It does not contain enough data to restore a server.
+Keep using `scripts/backup-restore.sh` as the restore source.
 
 ## 6. `onemem doctor`
 
-Run before opening traffic and periodically. Exit code `0` ok, `1` warning, `2` fail.
+Run `onemem doctor` before you open traffic, after every migration, and on a schedule.
 
-| Check | Failure means |
-|---|---|
-| DB connection | Wrong DSN |
-| `schema_migrations` matches binary | migrate has not run |
-| `tenant_policies` has a row + valid hash | policy missing/invalid; defaults are used. Missing row: warn, unless a `--policy` file is configured. Invalid or stale hash: fail |
-| RLS enabled + forced on every business table with `tenant_id` | tenant isolation broken |
-| Login behind `ONEMEM_DB_URL` cannot bypass RLS (`login-role`) | RLS can be bypassed; fail in `federated`/`hub_managed`, warning in `embedded` |
-| `onemem_app` and `onemem_readonly` exist; `onemem_app` is not superuser/BYPASSRLS | roles missing or RLS disabled |
-| FTS (`tsvector` columns) | search broken |
-| `vector` extension; `index_meta` width equals the four `embedding` columns | ANN/embedding mismatch |
-| Composite FK `SET NULL (session_id)` | deleting a session drags the run with it (warning) |
-| `events.branch_id = 0` CHECK | branch invariant broken |
-| `epoch_cold/hot` not NULL | cache key broken |
-| Cache driver | degraded, not a failure |
-| JWKS reachable and non-empty (federated); skew against its `Date` header | login fails |
-| `--policy` file validates; data dir writable | policy rejected at start; data dir unusable |
-| Link tables (`federated`/`hub_managed`) | identity mode broken |
-| Disk free ≥ 20% on the data dir's disk | about to fill up |
-| Clock skew < 60 s against the database server | JWT/seq errors |
-| Profile ceilings: stored events, facts and database size of `ONEMEM_TENANT_SLUG` | the instance outgrew its profile; warning only |
+Its exit status is `0` when every check passes, `1` when there is a warning, and
+`2` when a check fails. The checks cover:
 
-`doctor` does not print memory content, tokens, or PII.
+- the database connection and the schema version;
+- row level security on every table that holds tenant data, and the roles the server uses;
+- the search and vector indexes, and whether the vector width matches the embedding setting;
+- the login the server uses, and whether it can bypass row level security;
+- the token and link tables in federated and hub-managed modes;
+- reachability and contents of the JWKS sources, in federated mode;
+- the memory policy file and the stored policies;
+- free disk space in the data directory, and clock skew against the database.
+
+`doctor` never prints memory content, tokens or personal data.
 
 ### 6.1 Profile ceilings
 
-A profile is a size budget, not a capacity plan: the counts are order-of-magnitude
-guards so a personal instance that grew into a shared hub is visible before it
-becomes a latency surprise. `onemem doctor` reads them from `internal/adapter/stats`
-(count-based, never from a latency measurement) and reports a warning — never a
-failure — when a profile is over budget:
+A profile is a size budget, not a capacity plan. `doctor` compares the stored
+counts with two profiles and warns when one is exceeded. A warning does not fail the check.
 
-| Profile | Events | Facts | Database size |
-|---|---|---|---|
-| `dev` — embedded, one user | 50,000 | 10,000 | 500 MiB |
-| `team` — federated / hub-managed | 1,000,000 | 250,000 | 20 GiB |
+| Profile | Typical use | Events | Facts | Database size |
+|---|---|---|---|---|
+| `dev` | Embedded, one user | 50,000 | 10,000 | 500 MiB |
+| `team` | Federated or hub-managed | 1,000,000 | 250,000 | 20 GiB |
 
-The warning names the counters, for example
-`over events, facts, size ceiling; dev: 60000/50000 events, ...`.
-A dev instance past its budget needs either pruning (retention, §10) or a move
-to a `team` deployment (`federated` or `hub_managed`).
-
-### 6.2 Benchmark matrix
-
-Measured with `test/e2e/perf_test.go` (see [testing.md §11](testing.md#11-performance));
-the corpus is 10k turns, 2k notes, 200 entities, 50 skills and 50 procedures.
-
-| Date | Backend | Ingest / 100 | Recall p95 | 50 concurrent p95 | Compact 1k | RSS |
-|---|---|---|---|---|---|---|
-| 2026-12-22 | PostgreSQL 16 in Docker, Windows 11 | 181.5ms | 31.8ms (p50 20.7ms) | 122.3ms | 44.3ms | 84.5 MiB |
-| 2026-11-04 | *Historical: SQLite (file), removed 2026-12-22* | 45.7ms | 21.3ms | 21.9ms | 11.0ms | 73 MiB |
-
-The PostgreSQL row is one run (12,001 events, 2,000 facts), not a distribution.
-RSS is the hub process and excludes the database server. Ingest is close to its
-200 ms ceiling, so re-measure on the target host, and after a retrieval change,
-rather than quoting this row.
-
----
+When a `dev` instance goes over its budget, either prune it with the retention
+settings in [configuration.md](configuration.md#8-retention-purge), or move it to
+a `team` deployment.
 
 ## 7. Day-to-day operations
 
-### 7.1 Log
+### 7.1 Logs
 
-JSON via `slog`:
+The server writes structured logs with `slog`, as JSON by default. Each request
+line carries the request id, the tenant and user ids, the duration and the cache
+and degradation fields. Logs never contain memory content, tokens, keys or embeddings.
 
-```json
-{"ts":"2026-11-03T22:10:00Z","level":"info","msg":"recall","request_id":"req_...","tenant_id":"...","user_id":"...","duration_ms":42,"items":8,"cache":{"c3":"hit"},"degraded":[]}
-```
-
-- Do not log `content`, tokens, JWT, API key, or embedding.
-- `tenant_id`/`user_id` are allowed (UUID); consider hashing if the tenant requires it.
-- Sample under high volume; keep 100% of errors.
+Set `ONEMEM_LOG_LEVEL` and `ONEMEM_LOG_FORMAT` as described in
+[configuration.md](configuration.md#27-logging-metrics-and-tracing).
 
 ### 7.2 Metrics and tracing
 
-Both are off by default and have their own switch; neither carries memory
-content, queries, tenant or user identifiers.
+Both are off by default and have their own switches.
 
 | Switch | Effect |
 |---|---|
-| `ONEMEM_METRICS_ADDR` (for example `127.0.0.1:9464`) | Serves Prometheus text on `GET /metrics` on a **separate listener**. Empty disables it. A non-loopback address logs a warning: the endpoint has no authentication, so keep it on a private network. |
-| `ONEMEM_OTLP_ENDPOINT` (http or https URL) | Exports traces over OTLP/HTTP. Empty disables it. |
+| `ONEMEM_METRICS_ADDR`, for example `127.0.0.1:9464` | Serves Prometheus text on `/metrics` on a separate listener. The listener has no authentication, so keep it private. |
+| `ONEMEM_OTLP_ENDPOINT` | Exports traces over OTLP/HTTP. |
 
-Series (label values come from closed sets; an unknown value is recorded as `other`):
+Metrics never carry memory content, queries, or tenant and user ids. Label
+values come from a fixed set. The main series are:
 
-| Series | Labels |
-|---|---|
-| `onemem_recall_duration_seconds` | none (histogram) |
-| `onemem_events_ingested_total` | `result` = `accepted`, `duplicate`, `rejected` |
-| `onemem_cache_hits_total` | `layer` = `c2`..`c6` (the hub currently records `c2`, `c3` and `c6`) |
-| `onemem_extract_backlog` | none (gauge: pending candidates plus queued or running consolidation jobs, refreshed every 15 s) |
-| `onemem_model_request_duration_seconds` | `capability` = `embed`, `chat`, `rerank` |
-| `onemem_model_errors_total` | `capability`, `code` (modelclient error codes) |
-| `onemem_model_tokens_total` | `capability` (chat only), `direction` = `input`, `output` |
-| `onemem_model_heuristic_fallback_total` | `use` = `summary`, `rewrite`, `extract` (the hub currently records `summary`) |
+| Series | Labels | What it counts |
+|---|---|---|
+| `onemem_recall_duration_seconds` | none | Recall latency, as a histogram |
+| `onemem_events_ingested_total` | `result` = `accepted`, `duplicate`, `rejected` | Events by outcome |
+| `onemem_cache_hits_total` | `layer` | Cache hits by layer |
+| `onemem_extract_backlog` | none | Pending candidates plus queued extraction jobs |
+| `onemem_model_request_duration_seconds` | `capability` = `embed`, `chat`, `rerank` | Model call latency |
+| `onemem_model_errors_total` | `capability`, `code` | Model call failures |
+| `onemem_model_tokens_total` | `capability`, `direction` | Model tokens used |
+| `onemem_model_heuristic_fallback_total` | `use` | Times a model step fell back to rules |
+| `onemem_recall_traces_dropped_total` | none | Recall traces lost to a full queue or a failed write |
 
-`onemem_prefix_cache_ratio` is not a runtime series: it comes from the
-provider-cache tests and `docs/reports/cache-live-*.md`.
+Tracing spans cover HTTP requests, recall, ingest and extraction jobs. Span
+attributes come from an allowlist, so content is never exported.
 
-Spans: `http.request` (named after the matched route pattern, never the raw
-path), `recall`, `ingest` and `extract.job`. Attributes are filtered through an
-allowlist in `internal/platform/tracing`: request id, route, status, job id, counts,
-lengths, outcome and the `degraded` codes. Anything else is dropped before
-export. The extract backlog gauge reads through the PostgreSQL function
-`onemem.extract_backlog_count()`, which returns one number and
-no rows.
-
-### 7.3 `hub stats`
+### 7.3 `onemem stats`
 
 ```bash
-onemem stats --tenant local       # embedded: the seeded tenant
-onemem stats --tenant acme --json # one tenant per call, required in every mode
+onemem stats --tenant local
+onemem stats --tenant acme --json
 ```
 
-```text
-sessions: 128   events: 45,231   facts: 3,102   candidates: 17
-oldest_unprocessed_event: 2026-11-03T21:00:00Z
-extract_backlog: 17   consolidation_backlog: 3
-db_size: 412 MB   cache: auto
-```
+The command prints session, event, fact and candidate counts, the backlog of
+extraction and consolidation work, the database size and the configured cache
+driver. It reads the database directly and runs under row level security, so it
+works with the restricted login.
 
-- `facts` counts facts in force. `extract_backlog` is pending `memory_candidates`; `consolidation_backlog` is queued/running `consolidation_jobs`.
-- `oldest_unprocessed_event` is the oldest event received after the last finished consolidation job; with none finished it is the oldest event.
-- `cache` is the configured driver. A hit ratio is a runtime figure the CLI cannot see (P2 metrics).
-- No admin HTTP; the CLI reads the DB directly. It switches to `onemem_app` first, so the `NOINHERIT` serving login works and the counts run under RLS; every query is also filtered by `tenant_id`.
+### 7.3.1 Reviewing extraction candidates
 
-### 7.3.1 Reviewing extraction backlog
-
-A growing `extract_backlog` with a flat `consolidation_backlog` means candidates are waiting for a human, not that the worker is stuck:
+A growing extraction backlog with no consolidation backlog usually means
+candidates are waiting for a person, not that the worker is stuck.
 
 ```bash
 onemem candidates list --status pending --limit 20
-onemem candidates approve <id>          # writes the fact, closes a superseded one
-onemem candidates reject <id> --reason "wrong" 
-onemem extract --session <id>           # run one session now, bypassing the queue
-onemem extract --session <id> --enqueue # queue it instead
+onemem candidates approve <id>
+onemem candidates reject <id> --reason "wrong"
+onemem extract --session <id>            # run one session now
+onemem extract --session <id> --enqueue  # queue it for the worker instead
 ```
 
-Both write an audit row (`candidate.approve`, `candidate.reject`). Approval re-checks provenance: if any source event was forgotten after the candidate was written, the accept fails with `forgotten_source` and the candidate is marked rejected — the forgotten text cannot be resurrected through a stale candidate.
+Approve and reject write an audit row. Approval checks where a candidate came
+from. If a source event was forgotten after the candidate was written, approval
+fails with `forgotten_source`, and the candidate is marked rejected.
 
-A job that keeps failing lands in `status='failed'` with the error in `consolidation_jobs.error` and `attempts` incremented; the lease (`lease_owner`, `lease_until`) is released so another worker picks it up after the lease expires. `model_unavailable`, `embed_timeout` and `model_budget_exhausted` are degradations, not job failures: the window is still extracted on the heuristic tiers and the job finishes `done` with those codes in `stats.degraded`.
+A job that keeps failing is marked `failed`, with the error recorded. When a
+model is unreachable, the job is retried. A job that finishes without the model
+keeps its rule-based result and reports the reason in its stats.
 
+### 7.4 Embedding index
 
-### 7.4 Embedding index lifecycle
-
-The four vector columns (`memory_facts`, `entities`, `skills`, `procedures`) and
-`index_meta.embedding_dim` must agree. `embed init` is the only command that may
-change the width; it refuses while a server holds the database lock, then bumps
-`index_version`, which invalidates C3 and C5 in one step.
+The vector width in the database must match the embedding model. The commands
+below change that setting. Run them while no server is running.
 
 ```bash
-onemem models check                 # effective process-plane config, secrets masked
-onemem embed status                 # model=… dim=… index_version=… facts=… missing=…
-onemem embed init --model M --dim 1024 [--reset-embeddings]
-onemem embed backfill --batch 64    # the serve process also drains this queue
+onemem models check                      # show the configured endpoints, keys masked
+onemem embed status                      # model, width, index version, counts
+onemem embed init --model M --dim 1024   # set the model and width
+onemem embed backfill --batch 64         # embed facts that have no vector yet
 ```
 
-- A width change without `--reset-embeddings` is refused when vectors exist.
-- `missing` counts live facts without a vector; the worker retries them every 2 s.
-- A fact forgotten between claim and write is skipped, not resurrected.
-- `serve` never holds the owner role: the queue function is `SECURITY DEFINER`
-  and returns only `(tenant_id, user_id, id)`, so content reads stay behind RLS.
-- Doctor fails when `index_meta` and the column type disagree, or when the
-  configured model's width differs from `index_meta`.
+- Changing the width or model while vectors exist needs `--reset-embeddings` and
+  `--i-have-a-backup`. The reset deletes every stored vector, so back up first.
+  Run `embed backfill` afterward.
+- A fact with no vector is still found by text search. The embedding queue fills
+  it in later.
 
-### 7.5 Rotate signing keys and API keys
+### 7.5 Rotate signing keys and API tokens
 
-**Federated (IdP signing key).** Publish the new public key next to the old one
-in the JWKS, start signing with the new `kid`, then remove the old key after the
-longest token lifetime. `serve` fetches the key set again when it sees an
-unknown `kid` — at most once per 15 s per process — so no restart is needed.
-Until that refresh succeeds the token is rejected (fail closed); check
-`ONEMEM_JWKS_URL` and the IdP status if a new key keeps failing.
+**Federated.** Publish the new public key next to the old one in the identity
+provider's JWKS, start signing with the new key identifier, and remove the old
+key after the longest token lifetime. The server fetches the key set again when
+it sees an unknown key identifier, at most once every 15 seconds, so a restart
+is not needed. Tokens with a key the server cannot find are rejected.
 
-**Hub-managed (API key).** `onemem token rotate --prefix <prefix>` issues a new
-key and shortens the old one to `--overlap` (default 24h, or its existing expiry
-if sooner). Deploy the new key, then either let the window lapse or revoke the
-old prefix immediately with `--overlap 0`. Each rotation writes one
-`token.rotate` audit row.
+**Hub-managed.** Rotate a token with the CLI:
 
----
+```bash
+onemem token rotate --prefix <prefix> --overlap 24h
+```
+
+This issues a new token and shortens the old one to the overlap window. Deploy
+the new token, then either wait for the window to end or revoke the old token now
+with `--overlap 0`. Each rotation writes an audit row that names the prefixes, not the secrets.
 
 ## 8. Incident runbook
 
 | Symptom | Check | Action |
 |---|---|---|
-| `503` across the board | `/readyz`, DB log | DB down → restart/restore; do not restart blindly |
-| `seq_conflict` rising | client log, session seq | Client reconciles the session; do not reset seq yourself |
-| Recall slower than 100ms | cache hit, ANN `ef_search`, rerank | Disable rerank; raise C3 TTL; check the index |
-| Unusual cache miss | `epoch_hot` rising continuously | Find the writer bumping the epoch wrongly; do not flush Redis blindly |
-| `tenant_mismatch` | token claims vs body | Client is wrong; do not loosen RLS |
-| JWT fails across the board | JWKS reachable, clock | Cache JWKS; check `iss`/`aud`; do not disable verification |
-| Migration fails | version, lock, disk | Restore backup; fix the migration; do not run it by hand |
-| Disk full | `df`, WAL size | Vacuum/archive; add disk; do not delete `events` |
-
----
+| `503` on every request | `/readyz` and the database log | Restore the database connection or the database. Do not restart the server in a loop. |
+| `seq_conflict` errors rising | The client's log and session state | The client reconciles its session. Do not reset sequence numbers on the server. |
+| Recall is slow | Whether rerank is enabled, and the database plan | Turn rerank off in the policy. Check the database. |
+| Tokens rejected on every request | The JWKS URL, the clock and `iss` and `aud` | Fix the setting or the identity provider. Do not turn verification off. |
+| `tenant_mismatch` | The token's claims against the request body | The client is wrong. Do not weaken tenant checks. |
+| Migration fails | The version, the lock and the disk | Restore the backup, fix the cause, and run the migration again. |
+| Disk full | `df` and database size | Free space, or prune with the retention settings. Do not delete events by hand. |
 
 ## 9. Upgrade
 
-1. Read the changelog + migrations.
-2. Backup.
-3. `onemem migrate`.
-4. `onemem doctor` (exit 0).
-5. Rolling restart (one instance in P0).
-6. Smoke: `/healthz`, `/readyz`, one recall, one event.
-7. Keep the old binary + backup until stable.
+1. Read the [changelog](changelog.md) for the new version.
+2. Take a backup.
+3. Run `onemem migrate`.
+4. Run `onemem doctor` and confirm exit status `0`.
+5. Restart the server.
+6. Check `/healthz`, then `/readyz`, then make one recall and one write.
+7. Keep the old binary and the backup until the new version is stable.
 
-**Do not:** edit the schema by hand; run migrations without a backup; downgrade without a restore.
+Do not edit the schema by hand, do not migrate without a backup, and do not
+downgrade without a restore.
 
----
+## 10. Retention
 
-## 10. Retention / housekeeping
+- Events are kept according to the tenant policy and their retention class. They
+  are not deleted by default.
+- Rows with `short` retention are redacted after the retention window. Settings
+  and the purge command are in [configuration.md](configuration.md#8-retention-purge).
+- Audit rows are kept for as long as the database is kept. There is no separate audit store.
+- Run `VACUUM (ANALYZE)` on a schedule, and rebuild indexes if they bloat.
 
-- `events`: kept per tenant policy; by default not deleted.
-- `audit_log`: kept ≥ 1 year (configurable).
-- Tombstone purge: background job, batch of 1,000, logs the count; does not block requests.
-- `VACUUM (ANALYZE)` periodically; `REINDEX` on bloat.
+## 11. Limits
 
-### 10.1 Short-retention purge loop
-
-Rows whose `privacy.retention_class` is `short` are redacted after the retention
-window. The class is copied from the event onto the fact it projects, so a fact
-and its journal row age out together.
-
-```bash
-# inside the server: every hour, window 7 days (defaults)
-onemem serve --purge-interval 1h --retention-window 168h
-
-# one-shot, for cron or a maintenance container
-onemem purge --older-than 168h --batch 1000
-```
-
-The loop asks `tenants_due_for_purge()` which tenants actually have due rows;
-idle tenants cost nothing. Each pass redacts at most one batch (~1000 rows) per
-tenant, writes an audit row (`memory.purge`), and logs `retention purge` with
-the tenant and counts. `legal_hold` rows are excluded by the SQL predicate, so
-no configuration can purge them; releasing a hold is an explicit admin action.
-
-Run it as a single writer: two concurrent loops are safe (batched, idempotent
-updates) but waste work. `onemem purge` exits non-zero on the first tenant
-error, so a cron failure is visible in its exit code.
-
-`forget --before` shares the same legal-hold exclusion and is the client-facing
-way to drop facts older than an instant without a purge window.
-
----
-
-## 11. P0 limits
-
-- One server instance (no active-active HA).
-- No auto-scaling; no multi-region.
-- No admin HTTP/UI.
-- No cloud-integrated automatic backup; use cron/pg_dump.
-- App-layer encryption is optional and covers `events.extra` only (`ONEMEM_ENCRYPTION_*`); rely on disk/DB encryption for the rest.
-- No Redis driver; rate limits and caches are per process.
-
----
+- One server process per database. There is no active-active setup.
+- No automatic scaling and no multi-region deployment.
+- No admin HTTP interface. Administration is done with the CLI.
+- No built-in backup scheduling. Use cron and the backup script.
+- Encryption, when enabled, covers the `extra` field of events only. Use disk
+  or database encryption for the rest.
+- No Redis cache. Caches and rate limits are per process.
 
 ## 12. Related
 
-- [security.md](security.md) — threat model, secret handling.
-- [testing.md](testing.md) — test matrix, doctor tests.
-- [identity-modes.md](identity-modes.md) — mode/config details.
+- [configuration.md](configuration.md): every setting and the policy file.
+- [identity-modes.md](identity-modes.md): tokens, identity providers, service principals and groups.
+- [api.md](api.md): the HTTP surface and its error codes.
+- [local-dev-models.md](local-dev-models.md): model endpoints.

@@ -12,9 +12,11 @@ import (
 
 // RetryPolicy bounds how the client resends a request that failed for a
 // transient reason: no answer, 502/503/504, or 429. Every operation the client
-// exposes is safe to resend: events are deduplicated by event_id, recall and
-// profile only read, and forget and compact carry an Idempotency-Key that stays
-// the same across the retries of one call.
+// exposes is safe to resend: events are deduplicated by event_id and retained
+// messages by the id each one gets before the first attempt, recall, profile,
+// habits and job reads only read, a repeated feedback replaces itself, and forget
+// and compact carry an Idempotency-Key that stays the same across the retries of
+// one call.
 type RetryPolicy struct {
 	// MaxAttempts is the total number of attempts, the first one included.
 	// Zero means DefaultMaxAttempts; 1 disables retries.

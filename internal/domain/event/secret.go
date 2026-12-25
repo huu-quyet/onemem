@@ -1,6 +1,11 @@
 package event
 
-import "regexp"
+import (
+	"encoding/json"
+	"maps"
+	"regexp"
+	"slices"
+)
 
 // secretPattern matches credentials that must never reach the journal. The
 // order matters: the first hit names the kind for logs.
@@ -8,9 +13,9 @@ var secretPatterns = []struct {
 	label string
 	re    *regexp.Regexp
 }{
-	{"openai_key", regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`)},
-	{"github_pat", regexp.MustCompile(`ghp_[A-Za-z0-9]{20,}`)},
-	{"aws_access_key", regexp.MustCompile(`AKIA[0-9A-Z]{16}`)},
+	{"openai_key", regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`)},
+	{"github_pat", regexp.MustCompile(`\bghp_[A-Za-z0-9]{20,}`)},
+	{"aws_access_key", regexp.MustCompile(`\bAKIA[0-9A-Z]{16}`)},
 	{"private_key", regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)},
 	{"jwt", regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)},
 }
@@ -29,28 +34,44 @@ func DetectSecret(text string) (kind string, found bool) {
 	return "", false
 }
 
-// SecretInEvent scans the free-text fields of an event. Structural fields such
-// as ids and hashes are intentionally excluded: they are validated, not
-// scanned.
+// SecretInEvent scans every string of the event, keys included, because the
+// journal stores all of them. Ids and hashes match no pattern. The returned path
+// names the field that holds the credential, never the credential.
 func SecretInEvent(ev *Event) (field, kind string, found bool) {
-	if ev.Content != nil {
-		if k, ok := DetectSecret(*ev.Content); ok {
-			return "content", k, true
-		}
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return "", "", false // An event that cannot be encoded cannot be stored.
 	}
-	if ev.Tool != nil && len(ev.Tool.Input) > 0 {
-		if k, ok := DetectSecret(string(ev.Tool.Input)); ok {
-			return "tool.input", k, true
-		}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil {
+		return "", "", false
 	}
-	if ev.Compaction != nil && ev.Compaction.Summary != nil {
-		if k, ok := DetectSecret(*ev.Compaction.Summary); ok {
-			return "compaction.summary", k, true
+	return secretIn("", doc)
+}
+
+func secretIn(path string, value any) (field, kind string, found bool) {
+	switch v := value.(type) {
+	case string:
+		kind, found = DetectSecret(v)
+		return path, kind, found
+	case []any:
+		for _, item := range v {
+			if field, kind, found = secretIn(path, item); found {
+				return field, kind, true
+			}
 		}
-	}
-	if ev.Decision != nil && ev.Decision.Rationale != "" {
-		if k, ok := DetectSecret(ev.Decision.Rationale); ok {
-			return "decision.rationale", k, true
+	case map[string]any:
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			if kind, found = DetectSecret(key); found {
+				return path, kind, true
+			}
+			child := key
+			if path != "" {
+				child = path + "." + key
+			}
+			if field, kind, found = secretIn(child, v[key]); found {
+				return field, kind, true
+			}
 		}
 	}
 	return "", "", false

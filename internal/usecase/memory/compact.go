@@ -1,4 +1,4 @@
-// Package memory holds P0 memory operations that combine the event journal with
+// Package memory holds memory operations that combine the event journal with
 // projections: compaction today, and extraction/consolidation in later phases.
 package memory
 
@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -35,6 +36,15 @@ type CompactResult struct {
 // errCompactionOff is returned when the tenant policy disables compaction.
 var errCompactionOff = errors.New("compact: compaction is disabled by policy")
 
+// MinTargetTokens and MaxTargetTokens bound what a compaction may be asked for.
+const (
+	MinTargetTokens = 1024
+	MaxTargetTokens = 28000
+)
+
+// errHistoryChanged reports that an event was redacted after it was summarized.
+var errHistoryChanged = errors.New("compact: the session was changed by a forget")
+
 // Compact writes compaction pre/post events for the session and bumps the cold
 // epoch exactly once. It never deletes source events.
 func Compact(ctx context.Context, st CompactionStore, scope domain.Scope, sessionID string, target int) (CompactResult, error) {
@@ -46,12 +56,24 @@ func Compact(ctx context.Context, st CompactionStore, scope domain.Scope, sessio
 // generation allocation and the two event appends, so two concurrent compactions
 // cannot both claim the same generation.
 func CompactWith(ctx context.Context, st CompactionStore, scope domain.Scope, sessionID string, target int, summ Summarizer) (CompactResult, error) {
-	if target < 1024 || target > 28000 {
-		return CompactResult{}, fmt.Errorf("compact: target_tokens must be 1024..28000")
+	if target < MinTargetTokens || target > MaxTargetTokens {
+		return CompactResult{}, fmt.Errorf("compact: target_tokens must be %d..%d", MinTargetTokens, MaxTargetTokens)
 	}
 	if summ == nil {
 		summ = Heuristic{}
 	}
+	// A forget that lands between the summary and the lock would come back to
+	// life inside the summary, so the summary is then written again without it.
+	for attempt := 0; ; attempt++ {
+		res, err := compactOnce(ctx, st, scope, sessionID, target, summ)
+		if errors.Is(err, errHistoryChanged) && attempt < 2 {
+			continue
+		}
+		return res, err
+	}
+}
+
+func compactOnce(ctx context.Context, st CompactionStore, scope domain.Scope, sessionID string, target int, summ Summarizer) (CompactResult, error) {
 	sess, err := st.GetSession(ctx, scope, sessionID)
 	if err != nil {
 		return CompactResult{}, err
@@ -61,10 +83,14 @@ func CompactWith(ctx context.Context, st CompactionStore, scope domain.Scope, se
 		return CompactResult{}, err
 	}
 	lastSeq := sess.LastSeq
+	if n := len(events); n > 0 && events[n-1].Seq != nil && *events[n-1].Seq > lastSeq {
+		// A turn arrived between the two reads: the summary covers it too.
+		lastSeq = *events[n-1].Seq
+	}
 	tokensBefore := countTokens(events)
 
 	// The model call is the only slow step and it holds no lock and no tx.
-	sum := summ.Summarize(ctx, events, target)
+	sum := summ.Summarize(ctx, scope, events, target)
 	if strings.TrimSpace(sum.Text) == "" {
 		text, tok := Summarize(events, target)
 		sum = Summary{Text: text, Tokens: tok, Model: "heuristic"}
@@ -74,17 +100,20 @@ func CompactWith(ctx context.Context, st CompactionStore, scope domain.Scope, se
 		gen  int
 		cold int64
 	)
-	err = st.WithSessionLock(ctx, scope, sessionID, func() error {
-		max, err := st.MaxCompactionGeneration(ctx, scope, sessionID)
+	err = st.WithSessionLock(ctx, scope, sessionID, func(tx CompactionTx) error {
+		max, err := tx.MaxCompactionGeneration(ctx, sessionID)
 		if err != nil {
 			return err
 		}
 		gen = max + 1
 		// Re-read inside the lock: another compactor may have run between the
 		// summary and the lock.
-		latest, err := st.EventsBySession(ctx, scope, sessionID)
+		latest, err := tx.EventsBySession(ctx, sessionID)
 		if err != nil {
 			return err
+		}
+		if contentChanged(events, latest) {
+			return errHistoryChanged
 		}
 		if !covered(latest, lastSeq) {
 			pre := baseEvent(scope, sessionID, event.KindCompaction)
@@ -98,7 +127,7 @@ func CompactWith(ctx context.Context, st CompactionStore, scope domain.Scope, se
 				CoveredFromSeq: int64p(0),
 				CoveredToSeq:   int64p(lastSeq),
 			}
-			if _, err := st.AppendEvents(ctx, scope, []event.Event{pre}, false); err != nil {
+			if err := tx.AppendEvents(ctx, []event.Event{pre}); err != nil {
 				return fmt.Errorf("compact: write pre: %w", err)
 			}
 		}
@@ -118,10 +147,10 @@ func CompactWith(ctx context.Context, st CompactionStore, scope domain.Scope, se
 			CoveredFromSeq: int64p(0),
 			CoveredToSeq:   int64p(lastSeq),
 		}
-		if _, err := st.AppendEvents(ctx, scope, []event.Event{post}, false); err != nil {
+		if err := tx.AppendEvents(ctx, []event.Event{post}); err != nil {
 			return fmt.Errorf("compact: write post: %w", err)
 		}
-		return st.BumpCold(ctx, scope, 1)
+		return tx.BumpCold(ctx)
 	})
 	if err != nil {
 		return CompactResult{}, err
@@ -147,8 +176,8 @@ func CompactWith(ctx context.Context, st CompactionStore, scope domain.Scope, se
 // model. It still writes an append-only generation: the journal keeps every
 // event, the compaction event records which prefix the packer must skip.
 func Truncate(ctx context.Context, st CompactionStore, scope domain.Scope, sessionID string, target int) (CompactResult, error) {
-	if target < 1024 || target > 28000 {
-		return CompactResult{}, fmt.Errorf("compact: target_tokens must be 1024..28000")
+	if target < MinTargetTokens || target > MaxTargetTokens {
+		return CompactResult{}, fmt.Errorf("compact: target_tokens must be %d..%d", MinTargetTokens, MaxTargetTokens)
 	}
 	// GetSession validates tenancy and existence before the journal read.
 	if _, err := st.GetSession(ctx, scope, sessionID); err != nil {
@@ -181,8 +210,8 @@ func Truncate(ctx context.Context, st CompactionStore, scope domain.Scope, sessi
 		gen  int
 		cold int64
 	)
-	err = st.WithSessionLock(ctx, scope, sessionID, func() error {
-		max, err := st.MaxCompactionGeneration(ctx, scope, sessionID)
+	err = st.WithSessionLock(ctx, scope, sessionID, func(tx CompactionTx) error {
+		max, err := tx.MaxCompactionGeneration(ctx, sessionID)
 		if err != nil {
 			return err
 		}
@@ -201,10 +230,10 @@ func Truncate(ctx context.Context, st CompactionStore, scope domain.Scope, sessi
 			CoveredFromSeq: int64p(0),
 			CoveredToSeq:   int64p(cut),
 		}
-		if _, err := st.AppendEvents(ctx, scope, []event.Event{post}, false); err != nil {
+		if err := tx.AppendEvents(ctx, []event.Event{post}); err != nil {
 			return fmt.Errorf("compact: write truncate: %w", err)
 		}
-		return st.BumpCold(ctx, scope, 1)
+		return tx.BumpCold(ctx)
 	})
 	if err != nil {
 		return CompactResult{}, err
@@ -232,6 +261,22 @@ func countTokens(events []event.Event) int {
 	return n
 }
 
+// contentChanged reports whether an event no longer says what was summarized.
+func contentChanged(before, now []event.Event) bool {
+	text := make(map[string]string, len(now))
+	for i := range now {
+		if now[i].Content != nil {
+			text[now[i].EventID] = *now[i].Content
+		}
+	}
+	for i := range before {
+		if before[i].Content != nil && text[before[i].EventID] != *before[i].Content {
+			return true
+		}
+	}
+	return false
+}
+
 // covered reports whether a compaction pre event already covers every seq.
 func covered(events []event.Event, lastSeq int64) bool {
 	for i := range events {
@@ -247,61 +292,53 @@ func covered(events []event.Event, lastSeq int64) bool {
 	return false
 }
 
-// Summarize builds a deterministic extractive summary: first sentence of each
-// user/assistant turn until the token target is reached, then tool statistics.
+// Summarize builds a deterministic extractive summary: the first sentence of the
+// newest user and assistant turns that fit the token target, in the order they
+// were said, then tool statistics.
 func Summarize(events []event.Event, target int) (string, int) {
-	var b strings.Builder
-	used := 0
-	turns := 0
-	tools := 0
+	var lines []string
+	used, tools := 0, 0
+	full := false
 	var first, last time.Time
-	for i := range events {
+	for i := len(events) - 1; i >= 0; i-- {
 		ev := &events[i]
 		if ev.Kind == event.KindToolCall || ev.Kind == event.KindToolResult {
 			tools++
 			continue
 		}
-		if ev.Kind != event.KindTurn || ev.Role == "" || ev.Content == nil {
+		if !spoken(ev) {
 			continue
-		}
-		if ev.Role != event.RoleUser && ev.Role != event.RoleAssistant {
-			continue
-		}
-		if first.IsZero() {
-			if t, err := time.Parse(time.RFC3339Nano, ev.Ts); err == nil {
-				first = t
-			}
 		}
 		if t, err := time.Parse(time.RFC3339Nano, ev.Ts); err == nil {
-			last = t
+			first = t
+			if last.IsZero() {
+				last = t
+			}
 		}
-		line := firstSentence(*ev.Content, 200)
-		if line == "" {
+		if full {
 			continue
 		}
-		prefix := "- "
-		n := tokens.Estimate(prefix + line)
-		if used+n > target && turns > 0 {
-			break
+		line := "- " + firstSentence(*ev.Content, 200)
+		n := tokens.Estimate(line)
+		if used+n > target && len(lines) > 0 {
+			full = true
+			continue
 		}
-		b.WriteString(prefix)
-		b.WriteString(line)
-		b.WriteByte('\n')
+		lines = append(lines, line)
 		used += n
-		turns++
 	}
-	if turns == 0 {
-		b.WriteString("- The session has no conversation content.\n")
-		used = tokens.Estimate(b.String())
+	slices.Reverse(lines)
+	if len(lines) == 0 {
+		lines = append(lines, "- The session has no conversation content.")
 	}
 	if tools > 0 {
-		fmt.Fprintf(&b, "- %d tool event.\n", tools)
+		lines = append(lines, fmt.Sprintf("- %d tool event.", tools))
 	}
-	if !first.IsZero() && !last.IsZero() {
-		fmt.Fprintf(&b, "- Time range: %s → %s.\n",
-			first.UTC().Format(time.RFC3339), last.UTC().Format(time.RFC3339))
+	if !first.IsZero() {
+		lines = append(lines, fmt.Sprintf("- Time range: %s → %s.",
+			first.UTC().Format(time.RFC3339), last.UTC().Format(time.RFC3339)))
 	}
-	out := strings.TrimSpace(b.String())
+	out := strings.Join(lines, "\n")
 	return out, tokens.Estimate(out)
 }
 
@@ -343,7 +380,7 @@ func baseEvent(scope domain.Scope, sessionID string, kind event.Kind) event.Even
 		Ts:            time.Now().UTC().Format(time.RFC3339Nano),
 		Kind:          kind,
 		Provenance: event.Provenance{
-			Adapter:        "hub/compactor",
+			Adapter:        event.HubCompactor,
 			AdapterVersion: "0.0.1",
 		},
 	}

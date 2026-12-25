@@ -31,7 +31,7 @@ func TestPostgresHealthy(t *testing.T) {
 		PolicyFile:  writePolicyFile(t),
 	}
 	rep := doctor.Run(ctx, cfg)
-	for _, name := range []string{"db", "login-role", "definer-grants", "schema", "rls", "role", "vector", "epochs", "identity",
+	for _, name := range []string{"db", "login-role", "definer-grants", "schema", "rls", "role", "vector", "identity",
 		"clock", "fts", "tenant-policy", "policy-file", "storage"} {
 		if !hasCheck(rep, name, doctor.StatusOK) {
 			t.Errorf("check %q not ok: %+v", name, rep.Checks)

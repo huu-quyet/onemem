@@ -100,24 +100,6 @@ func TestWindowsBoundaries(t *testing.T) {
 	}
 }
 
-func TestWindowContainingAndLast(t *testing.T) {
-	turns := session(10)
-	w, ok := WindowContaining(turns, "ev-7")
-	if !ok {
-		t.Fatal("event not found in any window")
-	}
-	if w.Index != 0 {
-		t.Fatalf("window index = %d, want 0", w.Index)
-	}
-	last, ok := LastWindow(turns)
-	if !ok || last.Index != 1 {
-		t.Fatalf("last window = %+v, %v", last, ok)
-	}
-	if !contains(last.EventIDs(), "ev-9") {
-		t.Fatalf("last window ids = %v", last.EventIDs())
-	}
-}
-
 func contains(list []string, want string) bool {
 	for _, s := range list {
 		if s == want {

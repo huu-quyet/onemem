@@ -12,12 +12,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/huu-quyet/onemem/internal/adapter/auth"
 	"github.com/huu-quyet/onemem/internal/adapter/stats"
 	"github.com/huu-quyet/onemem/internal/domain/policy"
 	"github.com/huu-quyet/onemem/internal/platform/config"
 )
 
-// maxClockSkew is the operations §6 limit; beyond it JWT exp/nbf and seq
+// maxClockSkew is the largest tolerated difference; beyond it JWT exp/nbf and seq
 // ordering start to misbehave.
 const maxClockSkew = 60 * time.Second
 
@@ -175,16 +176,37 @@ func ftsCheckPostgres(ctx context.Context, conn *pgx.Conn) Check {
 	return Check{Name: "fts", Status: StatusOK, Detail: "tsvector columns present"}
 }
 
-// jwksReachable fetches the JWKS, requires at least one key and, since the
-// response carries the issuer's clock in `Date`, checks skew against it too.
+// jwksReachable checks every key source serve would load: one per issuer, each an
+// HTTPS key set or a PEM file.
 func jwksReachable(ctx context.Context, cfg config.Config) []Check {
-	base := jwksCheck(ctx, cfg)
-	if base.Status == StatusFail {
-		return []Check{base}
+	sources := strings.Split(cfg.JWKSURL, ",")
+	var out []Check
+	for i, source := range sources {
+		source = strings.TrimSpace(source)
+		var checks []Check
+		if strings.HasPrefix(source, "https://") {
+			checks = keySetReachable(ctx, source)
+		} else if _, err := auth.NewJWKS(source); err != nil {
+			checks = []Check{{Name: "jwks", Status: StatusFail, Detail: err.Error()}}
+		} else {
+			checks = []Check{{Name: "jwks", Status: StatusOK, Detail: "PEM file"}}
+		}
+		if len(sources) > 1 {
+			for j := range checks {
+				checks[j].Name += fmt.Sprintf("-%d", i+1)
+			}
+		}
+		out = append(out, checks...)
 	}
+	return out
+}
+
+// keySetReachable fetches one key set, requires at least one key and, since the
+// response carries the issuer's clock in `Date`, checks skew against it too.
+func keySetReachable(ctx context.Context, source string) []Check {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.JWKSURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
 	if err != nil {
 		return []Check{{Name: "jwks", Status: StatusFail, Detail: err.Error()}}
 	}

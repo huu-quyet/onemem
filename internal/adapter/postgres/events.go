@@ -30,8 +30,9 @@ func jb[T any](v *T) any {
 	return string(b)
 }
 
-// AppendEvents writes one batch atomically. Duplicate event ids are reported
-// as duplicates; a seq collision rolls the whole batch back.
+// AppendEvents writes one batch atomically. An event id that is already stored
+// with the same content is reported as a duplicate; with other content it is
+// domain.ErrEventConflict. A conflict rolls the whole batch back.
 func (s *Store) AppendEvents(ctx context.Context, scope domain.Scope, evs []event.Event, replay bool) (domain.Receipt, error) {
 	var receipt domain.Receipt
 	if len(evs) == 0 {
@@ -45,7 +46,7 @@ func (s *Store) AppendEvents(ctx context.Context, scope domain.Scope, evs []even
 			return receipt, fmt.Errorf("store: event %d has foreign tenant", i)
 		}
 		if evs[i].SessionID != evs[0].SessionID {
-			return receipt, fmt.Errorf("store: batch mixes sessions")
+			return receipt, domain.ErrMixedSessions
 		}
 		if scope.UserID != "" && evs[i].UserID != scope.UserID {
 			return receipt, fmt.Errorf("store: event %d has foreign user", i)
@@ -56,81 +57,9 @@ func (s *Store) AppendEvents(ctx context.Context, scope domain.Scope, evs []even
 	}
 
 	err := s.withTenant(ctx, scope, func(tx pgx.Tx) error {
-		ids := make([]string, len(evs))
-		for i := range evs {
-			ids[i] = evs[i].EventID
-		}
-		existing, err := eventSeqs(ctx, tx, scope.TenantID, ids)
-		if err != nil {
-			return err
-		}
-
-		lastSeq, err := ensureSession(ctx, tx, scope, &evs[0])
-		if err != nil {
-			return err
-		}
-
-		inserted := make([]string, 0, len(evs))
-		seen := map[string]bool{}
-		for i := range evs {
-			ev := &evs[i]
-			if _, dup := existing[ev.EventID]; dup {
-				continue
-			}
-			if seen[ev.EventID] {
-				continue
-			}
-			seen[ev.EventID] = true
-
-			seq := lastSeq + 1
-			if ev.Seq != nil {
-				if *ev.Seq <= lastSeq {
-					return domain.ErrSeqConflict
-				}
-				seq = *ev.Seq
-			}
-			if err := s.insertEvent(ctx, tx, ev, seq, scope.TenantID); err != nil {
-				return err
-			}
-			lastSeq = seq
-			ev.Seq = &seq
-			inserted = append(inserted, ev.EventID)
-
-			if ev.Kind == event.KindNote {
-				if err := projectNote(ctx, tx, scope, ev); err != nil {
-					return err
-				}
-			}
-			if ev.Kind == event.KindDecision {
-				if err := projectDecision(ctx, tx, scope, ev); err != nil {
-					return err
-				}
-			}
-			if ev.Kind == event.KindNote || ev.Kind == event.KindDecision {
-				if err := projectLesson(ctx, tx, scope, ev); err != nil {
-					return err
-				}
-			}
-		}
-
-		final, err := eventSeqs(ctx, tx, scope.TenantID, ids)
-		if err != nil {
-			return err
-		}
-		for i := range evs {
-			ev := &evs[i]
-			if seq, ok := existing[ev.EventID]; ok {
-				receipt.Duplicates = append(receipt.Duplicates, domain.AcceptedEvent{EventID: ev.EventID, Seq: seq})
-				continue
-			}
-			seq, ok := final[ev.EventID]
-			if !ok {
-				receipt.Duplicates = append(receipt.Duplicates, domain.AcceptedEvent{EventID: ev.EventID})
-				continue
-			}
-			receipt.Accepted = append(receipt.Accepted, domain.AcceptedEvent{EventID: ev.EventID, Seq: seq})
-		}
-		return nil
+		var err error
+		receipt, err = s.appendEvents(ctx, tx, scope, evs)
+		return err
 	})
 	if err != nil {
 		return domain.Receipt{}, err
@@ -138,25 +67,159 @@ func (s *Store) AppendEvents(ctx context.Context, scope domain.Scope, evs []even
 	return receipt, nil
 }
 
-func eventSeqs(ctx context.Context, tx pgx.Tx, tenant string, ids []string) (map[string]int64, error) {
-	out := map[string]int64{}
-	if len(ids) == 0 {
-		return out, nil
+// appendEvents writes a validated batch on the caller's transaction.
+func (s *Store) appendEvents(ctx context.Context, tx pgx.Tx, scope domain.Scope, evs []event.Event) (domain.Receipt, error) {
+	var receipt domain.Receipt
+	// The session row is locked first. Reading the stored ids before that let two
+	// copies of one retry both see "new" and then fail on seq.
+	lastSeq, err := ensureSession(ctx, tx, scope, &evs[0])
+	if err != nil {
+		return receipt, err
 	}
-	rows, err := tx.Query(ctx,
-		`SELECT id::text, seq FROM onemem.events WHERE tenant_id = $1 AND id = ANY($2::text[]::uuid[])`,
-		tenant, ids)
+	var now time.Time
+	if projects(evs) {
+		if now, err = lockUser(ctx, tx, scope); err != nil {
+			return receipt, err
+		}
+	}
+	stored, err := storedEvents(ctx, tx, scope, evs)
+	if err != nil {
+		return receipt, err
+	}
+	// The new events go in with one round trip. The rows derived from them
+	// follow, because they read and lock the stored event.
+	var (
+		batch pgx.Batch
+		fresh []*event.Event
+	)
+	for i := range evs {
+		ev := &evs[i]
+		if prev, dup := stored[ev.EventID]; dup {
+			if !prev.same(ev) {
+				return receipt, domain.ErrEventConflict
+			}
+			receipt.Duplicates = append(receipt.Duplicates, domain.AcceptedEvent{EventID: ev.EventID, Seq: prev.seq})
+			continue
+		}
+		seq := lastSeq + 1
+		if ev.Seq != nil {
+			if *ev.Seq <= lastSeq {
+				return receipt, domain.ErrSeqConflict
+			}
+			seq = *ev.Seq
+		}
+		if err := s.queueEvent(&batch, ev, seq, scope.TenantID); err != nil {
+			return receipt, err
+		}
+		lastSeq = seq
+		ev.Seq = &seq
+		stored[ev.EventID] = newStoredEvent(ev, seq)
+		receipt.Accepted = append(receipt.Accepted, domain.AcceptedEvent{EventID: ev.EventID, Seq: seq})
+		fresh = append(fresh, ev)
+	}
+	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+		return receipt, mapError(err)
+	}
+
+	curated := map[string]any{}
+	for _, ev := range fresh {
+		if err := projectHabits(ctx, tx, scope, ev); err != nil {
+			return receipt, err
+		}
+		if ev.Kind == event.KindNote {
+			if err := projectNote(ctx, tx, scope, ev, now); err != nil {
+				return receipt, err
+			}
+		}
+		if ev.Kind == event.KindDecision {
+			if err := projectDecision(ctx, tx, scope, ev); err != nil {
+				return receipt, err
+			}
+		}
+		if ev.Kind == event.KindNote || ev.Kind == event.KindDecision {
+			if err := projectLesson(ctx, tx, scope, ev); err != nil {
+				return receipt, err
+			}
+		}
+		if ev.Kind == event.KindNote || ev.Kind == event.KindDecision {
+			n, _ := curated[string(ev.Kind)].(int)
+			curated[string(ev.Kind)] = n + 1
+		}
+	}
+	// The audit chain is locked last, so writers of one tenant wait for each other
+	// as briefly as possible.
+	if len(curated) > 0 {
+		if err := bumpEpoch(ctx, tx, scope, "epoch_hot", 1); err != nil {
+			return receipt, err
+		}
+		if err := insertAuditTx(ctx, tx, scope, "memory.curate", "session", evs[0].SessionID, curated); err != nil {
+			return receipt, err
+		}
+	}
+	return receipt, nil
+}
+
+// projects reports whether the batch writes facts, decisions or lessons. Other
+// events do not, and must not wait for the user's other writers.
+func projects(evs []event.Event) bool {
+	for i := range evs {
+		if evs[i].Kind == event.KindNote || evs[i].Kind == event.KindDecision {
+			return true
+		}
+	}
+	return false
+}
+
+// storedEvent is what decides whether a repeated event id is a retry.
+type storedEvent struct {
+	seq                 int64
+	session, kind, role string
+	content             *string
+	redacted            bool
+}
+
+func newStoredEvent(ev *event.Event, seq int64) storedEvent {
+	return storedEvent{seq: seq, session: ev.SessionID, kind: string(ev.Kind), role: string(ev.Role), content: ev.Content}
+}
+
+// same compares only what a faithful retry repeats. The hub fills in a missing
+// ts on every request, so ts may differ; a redacted event has no text left to
+// compare, and sending it again must not fail or bring it back.
+func (e storedEvent) same(ev *event.Event) bool {
+	if e.session != ev.SessionID || e.kind != string(ev.Kind) || e.role != string(ev.Role) {
+		return false
+	}
+	if e.redacted {
+		return true
+	}
+	if e.content == nil || ev.Content == nil {
+		return e.content == ev.Content
+	}
+	return *e.content == *ev.Content
+}
+
+func storedEvents(ctx context.Context, tx pgx.Tx, scope domain.Scope, evs []event.Event) (map[string]storedEvent, error) {
+	ids := make([]string, len(evs))
+	for i := range evs {
+		ids[i] = evs[i].EventID
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, seq, session_id::text, kind, coalesce(role, ''), content,
+		       coalesce((privacy->>'redacted')::boolean, false)
+		  FROM onemem.events WHERE tenant_id = $1 AND id = ANY($2::text[]::uuid[])`,
+		scope.TenantID, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	out := map[string]storedEvent{}
 	for rows.Next() {
 		var id string
-		var seq int64
-		if err := rows.Scan(&id, &seq); err != nil {
+		var e storedEvent
+		if err := rows.Scan(&id, &e.seq, &e.session, &e.kind, &e.role, &e.content, &e.redacted); err != nil {
 			return nil, err
 		}
-		out[id] = seq
+		out[id] = e
 	}
 	return out, rows.Err()
 }
@@ -214,7 +277,7 @@ func ensureSession(ctx context.Context, tx pgx.Tx, scope domain.Scope, ev *event
 
 	var last int64
 	err := tx.QueryRow(ctx,
-		`SELECT last_seq FROM onemem.sessions WHERE tenant_id = $1 AND user_id = $2 AND id = $3 FOR UPDATE`,
+		`SELECT last_seq FROM onemem.sessions WHERE tenant_id = $1 AND user_id = $2 AND id = $3 FOR NO KEY UPDATE`,
 		scope.TenantID, scope.UserID, ev.SessionID).Scan(&last)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, domain.ErrUnknownSession
@@ -222,7 +285,8 @@ func ensureSession(ctx context.Context, tx pgx.Tx, scope domain.Scope, ev *event
 	return last, err
 }
 
-func (s *Store) insertEvent(ctx context.Context, tx pgx.Tx, ev *event.Event, seq int64, tenantID string) error {
+// queueEvent adds the insert of one event to the batch.
+func (s *Store) queueEvent(batch *pgx.Batch, ev *event.Event, seq int64, tenantID string) error {
 	var contentBytes any
 	if ev.Content != nil {
 		n := len(*ev.Content)
@@ -256,23 +320,23 @@ func (s *Store) insertEvent(ctx context.Context, tx pgx.Tx, ev *event.Event, seq
 	compaction, decision, note := jb(ev.Compaction), jb(ev.Decision), jb(ev.Note)
 	ref, privacy := jb(ev.ContentRef), jb(ev.Privacy)
 
-	_, err := tx.Exec(ctx, `
+	batch.Queue(`
 		INSERT INTO onemem.events (
 		  id, tenant_id, user_id, agent_id, session_id, branch_id, seq, kind, role, ts,
 		  content, content_ref, content_bytes, content_sha256, content_truncated,
 		  tool, tokens, session, compaction, decision, note,
-		  provenance, privacy, caused_by, extra, turn_id, run_id, parent_run_id)
+		  provenance, privacy, caused_by, extra, turn_id, run_id, parent_run_id, scope_key)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz,
 		  $11, $12::jsonb, $13, NULL, $14,
 		  $15::jsonb, $16::jsonb, $17::jsonb, $18::jsonb, $19::jsonb, $20::jsonb,
-		  $21::jsonb, $22::jsonb, $23, $24::jsonb, $25, $26, $27)`,
+		  $21::jsonb, $22::jsonb, $23, $24::jsonb, $25, $26, $27, $28)`,
 		ev.EventID, ev.TenantID, ev.UserID, ev.AgentID, ev.SessionID, branchID(ev), seq,
 		string(ev.Kind), roleArg(ev), ev.Ts,
 		ev.Content, ref, contentBytes, ev.ContentTruncated,
 		tool, tokens, session, compaction, decision, note,
 		jb(&ev.Provenance), privacy, causedBy, extra,
-		nullable(ev.TurnID), nullable(ev.RunID), nullable(ev.ParentRunID))
-	return mapError(err)
+		nullable(ev.TurnID), nullable(ev.RunID), nullable(ev.ParentRunID), domain.EventScopeKey(ev))
+	return nil
 }
 
 func branchID(ev *event.Event) string {
@@ -328,23 +392,30 @@ const eventColumns = `
 func (s *Store) EventsBySession(ctx context.Context, scope domain.Scope, sessionID string) ([]event.Event, error) {
 	var out []event.Event
 	err := s.withTenant(ctx, scope, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, eventColumns+`
-			WHERE tenant_id = $1 AND session_id = $2 AND user_id = $3
-			ORDER BY seq`, scope.TenantID, sessionID, scope.UserID)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			ev, err := s.scanEvent(rows)
-			if err != nil {
-				return err
-			}
-			out = append(out, ev)
-		}
-		return rows.Err()
+		var err error
+		out, err = s.eventsBySession(ctx, tx, scope, sessionID)
+		return err
 	})
 	return out, err
+}
+
+func (s *Store) eventsBySession(ctx context.Context, tx pgx.Tx, scope domain.Scope, sessionID string) ([]event.Event, error) {
+	rows, err := tx.Query(ctx, eventColumns+`
+		WHERE tenant_id = $1 AND session_id = $2 AND user_id = $3
+		ORDER BY seq`, scope.TenantID, sessionID, scope.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []event.Event
+	for rows.Next() {
+		ev, err := s.scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) scanEvent(row rowScanner) (event.Event, error) {

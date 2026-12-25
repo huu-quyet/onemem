@@ -1,13 +1,15 @@
 package extract
 
 import (
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/huu-quyet/onemem/internal/domain"
 	"github.com/huu-quyet/onemem/internal/domain/event"
 )
 
-// Window geometry from docs/memory-model.md §7.3: a window is eight turns and
+// Window geometry: a window is eight turns and
 // the next window starts one turn before the end of this one, so a fact that
 // spans a boundary is still seen whole.
 const (
@@ -28,6 +30,8 @@ type Turn struct {
 	Content        string
 	Ts             time.Time
 	RetentionClass string
+	// ScopeKey is the project the turn was said in, empty outside a project.
+	ScopeKey string
 }
 
 // Window is a contiguous, ordered slice of turns with its position in the
@@ -42,11 +46,18 @@ type Window struct {
 
 // FromEvent converts a stored event into a turn. It reports false for events
 // the extractor must not read: tool calls and results carry no semantics, a
-// redacted event has nothing left, and a session marker is not a turn.
+// redacted event has nothing left, and a session marker is not a turn. Decision
+// events belong to the register: a fact copied from one would outlive it when
+// the decision is superseded.
 func FromEvent(ev event.Event) (Turn, bool) {
 	switch ev.Kind {
-	case event.KindTurn, event.KindNote, event.KindDecision, event.KindCompaction:
+	case event.KindTurn, event.KindNote, event.KindCompaction:
 	default:
+		return Turn{}, false
+	}
+	// The hub's own summary repeats turns that were already read, without saying
+	// which project each of them belongs to.
+	if ev.Kind == event.KindCompaction && ev.Provenance.Adapter == event.HubCompactor {
 		return Turn{}, false
 	}
 	if ev.Content == nil {
@@ -68,6 +79,7 @@ func FromEvent(ev event.Event) (Turn, bool) {
 		Role:      string(ev.Role),
 		Kind:      string(ev.Kind),
 		Content:   content,
+		ScopeKey:  domain.EventScopeKey(&ev),
 	}
 	if ev.Privacy != nil {
 		turn.RetentionClass = ev.Privacy.RetentionClass
@@ -116,29 +128,6 @@ func Windows(turns []Turn) []Window {
 	return out
 }
 
-// LastWindow is the window that contains the newest turn. The worker extracts
-// this one after every turn instead of re-reading the session.
-func LastWindow(turns []Turn) (Window, bool) {
-	windows := Windows(turns)
-	if len(windows) == 0 {
-		return Window{}, false
-	}
-	return windows[len(windows)-1], true
-}
-
-// WindowContaining returns the window that covers the given event id, so a job
-// queued for one turn resolves to the same batch a re-run would produce.
-func WindowContaining(turns []Turn, eventID string) (Window, bool) {
-	for _, w := range Windows(turns) {
-		for _, t := range w.Turns {
-			if t.EventID == eventID {
-				return w, true
-			}
-		}
-	}
-	return Window{}, false
-}
-
 // EventIDs lists the provenance of the window, in order.
 func (w Window) EventIDs() []string {
 	out := make([]string, 0, len(w.Turns))
@@ -146,6 +135,17 @@ func (w Window) EventIDs() []string {
 		out = append(out, t.EventID)
 	}
 	return out
+}
+
+// ScopeKey is the project a memory drawn from the given turns belongs to.
+func (w Window) ScopeKey(eventIDs []string) string {
+	keys := make([]string, 0, len(eventIDs))
+	for _, t := range w.Turns {
+		if slices.Contains(eventIDs, t.EventID) {
+			keys = append(keys, t.ScopeKey)
+		}
+	}
+	return domain.ResolveScopeKey(keys)
 }
 
 // Text concatenates the window for a fallback tier that has no model.

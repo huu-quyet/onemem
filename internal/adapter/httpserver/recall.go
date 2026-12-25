@@ -1,8 +1,8 @@
 package httpserver
 
 import (
-	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -35,8 +35,11 @@ type recallRequest struct {
 	Filters        recallFilters `json:"filters"`
 	TopK           int           `json:"top_k"`
 	IncludeContext bool          `json:"include_context"`
-	TenantID       string        `json:"tenant_id"`
-	UserID         string        `json:"user_id"`
+	// TurnID and RunID are the ids the caller puts on the events of this turn.
+	TurnID   string `json:"turn_id"`
+	RunID    string `json:"run_id"`
+	TenantID string `json:"tenant_id"`
+	UserID   string `json:"user_id"`
 }
 
 type recallItem struct {
@@ -49,6 +52,7 @@ type recallItem struct {
 	ValidTo    *time.Time `json:"valid_to"`
 	Provenance provRef    `json:"provenance"`
 	Tokens     int        `json:"tokens"`
+	Status     string     `json:"status,omitempty"`
 }
 
 type provRef struct {
@@ -82,6 +86,7 @@ type recallResponse struct {
 	Context   *recallContext `json:"context,omitempty"`
 	Cache     cacheInfo      `json:"cache"`
 	Degraded  []string       `json:"degraded,omitempty"`
+	TraceID   string         `json:"trace_id,omitempty"`
 	RequestID string         `json:"request_id"`
 }
 
@@ -92,18 +97,9 @@ func (s *Server) handleRecall(w http.ResponseWriter, r *http.Request) {
 	defer span.End()
 	r = r.WithContext(ctx)
 	p, _ := auth.FromContext(r.Context())
-	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
 
 	var req recallRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeError(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds limit")
-			return
-		}
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
+	if !s.decodeBody(w, r, &req) {
 		return
 	}
 	if req.TenantID != "" && req.TenantID != p.TenantID {
@@ -119,13 +115,8 @@ func (s *Server) handleRecall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	scope := domain.Scope{
-		TenantID:  p.TenantID,
-		UserID:    p.UserID,
-		AgentID:   req.Scope.AgentID,
-		SessionID: req.Scope.SessionID,
-		ScopeKey:  req.Scope.ScopeKey,
-	}
+	scope := scopeAs(p, req.Scope.AgentID)
+	scope.SessionID, scope.ScopeKey = req.Scope.SessionID, req.Scope.ScopeKey
 	if !domain.ValidateScopeKey(scope.ScopeKey) {
 		// Checked before the policy lookup, which is keyed by it.
 		writeError(w, r, http.StatusBadRequest, "invalid_request",
@@ -134,18 +125,19 @@ func (s *Server) handleRecall(w http.ResponseWriter, r *http.Request) {
 	}
 	tracing.SetAttributes(span, tracing.Int(tracing.KeyQueryLen, len(req.Query)))
 	// Policy is per tenant, narrowed by the project; the request can only narrow
-	// it further (configuration.md §5.2).
+	// it further.
 	res, err := s.recall.Recall(ctx, scope, ask, s.policies.ForScope(ctx, p.TenantID, scope.ScopeKey))
 	switch {
 	case recall.IsInvalidRequest(err):
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	case err != nil:
+		slog.Error("recall failed", "request_id", requestIDFrom(ctx), "error", err)
 		writeError(w, r, http.StatusInternalServerError, "internal", "recall failed")
 		return
 	}
 	out := newRecallResponse(res)
-	out.RequestID = requestIDFrom(ctx)
+	out.TraceID, out.RequestID = res.TraceID, requestIDFrom(ctx)
 	tracing.SetAttributes(span, tracing.Int(tracing.KeyItems, len(out.Items)), tracing.Degraded(out.Degraded))
 	writeJSON(w, http.StatusOK, out)
 }
@@ -155,6 +147,7 @@ func (r recallRequest) toUseCase() (recall.Request, error) {
 	out := recall.Request{
 		Query: r.Query, Kinds: r.Kinds, TopK: r.TopK, Budget: r.BudgetTokens,
 		MinConfidence: r.Filters.MinConfidence, Tags: r.Filters.Tags, WithContext: r.IncludeContext,
+		TurnID: r.TurnID, RunID: r.RunID,
 	}
 	if r.Filters.ValidAt != "" {
 		at, err := time.Parse(time.RFC3339, r.Filters.ValidAt)
@@ -176,6 +169,7 @@ func newRecallResponse(res recall.Result) recallResponse {
 		item := recallItem{
 			ID: it.ID, Kind: it.Kind, Content: it.Content, Score: it.Score, Confidence: it.Confidence,
 			ValidTo: it.ValidTo, Provenance: provRef{EventIDs: nonNil(it.EventIDs)}, Tokens: it.Tokens,
+			Status: it.Status,
 		}
 		if !it.ValidFrom.IsZero() {
 			item.ValidFrom = &it.ValidFrom

@@ -8,12 +8,20 @@ Type=simple
 User=onemem
 Group=onemem
 EnvironmentFile=/etc/onemem/onemem.env
+# With ONEMEM_ADMIN_DB_URL (the schema owner) in that file, migrate uses it and
+# serve keeps the restricted login of ONEMEM_DB_URL. To keep the owner away from
+# the server, leave it out, remove ExecStartPre and run migrate by hand.
 ExecStartPre=/usr/local/bin/onemem migrate
 ExecStart=/usr/local/bin/onemem serve
 Restart=on-failure
 RestartSec=5s
-TimeoutStopSec=20s
-StateDirectory=onemem
+# Requests in flight, then accepted background work: 15 s each
+# (ONEMEM_SHUTDOWN_TIMEOUT), then 5 s for traces.
+TimeoutStopSec=45s
+# The memory is in PostgreSQL. Only the cache is on disk, and the default place for
+# it, the home directory, is closed to the service.
+CacheDirectory=onemem
+Environment=ONEMEM_CACHE_DIR=/var/cache/onemem
 ConfigurationDirectory=onemem
 
 # Hardening

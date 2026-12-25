@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -14,202 +15,46 @@ import (
 
 var errDryRun = errors.New("dry run")
 
-// Forget tombstones events and closes the facts derived from them in one
-// tenant-scoped transaction. dryRun counts but rolls back.
+// forgetQueryLimit bounds how many rows one semantic forget may resolve. A
+// broader selector should be narrowed instead of deleting an unbounded set in
+// one transaction.
+const forgetQueryLimit = 10000
+
+// Forget erases what the selector names and everything derived from it, in one
+// transaction. dryRun counts but rolls back.
 func (s *Store) Forget(ctx context.Context, scope domain.Scope, sel domain.ForgetSelector, dryRun bool) (domain.ForgetResult, error) {
-	if sel.SessionID == "" && len(sel.EventIDs) == 0 && len(sel.FactIDs) == 0 &&
-		sel.Query == "" && sel.Before == nil {
-		return domain.ForgetResult{}, fmt.Errorf("forget: empty selector")
-	}
-	set := 0
-	if sel.SessionID != "" {
-		set++
-	}
-	if len(sel.EventIDs) > 0 {
-		set++
-	}
-	if len(sel.FactIDs) > 0 {
-		set++
-	}
-	if sel.Query != "" {
-		set++
-	}
-	if sel.Before != nil {
-		set++
-	}
-	if set != 1 {
-		return domain.ForgetResult{}, fmt.Errorf("forget: exactly one selector is required")
+	if err := checkSelector(sel); err != nil {
+		return domain.ForgetResult{}, err
 	}
 	res := domain.ForgetResult{ReceiptID: uuid.Must(uuid.NewV7()).String()}
 	err := s.withTenant(ctx, scope, func(tx pgx.Tx) error {
-		var tombstoned []string
-		var err error
-		switch {
-		case sel.SessionID != "":
-			tombstoned, err = redactWhere(ctx, tx, scope, "session_id::text = $3", sel.SessionID)
-		case len(sel.EventIDs) > 0:
-			tombstoned, err = redactWhere(ctx, tx, scope, "id::text = ANY($3::text[])", sel.EventIDs)
-		}
+		target, err := resolveForget(ctx, tx, scope, sel)
 		if err != nil {
 			return err
 		}
-		res.Tombstones = len(tombstoned)
-
-		// Semantic forget resolves matching facts first so the rest of the
-		// pipeline can treat them exactly like an id selector.
-		factIDs := sel.FactIDs
-		if sel.Query != "" {
-			factIDs, err = queryFactIDs(ctx, tx, scope, sel.Query, forgetQueryLimit)
-			if err != nil {
-				return err
-			}
-			// The journal rows that produced the facts carry the same statement,
-			// so they are redacted too.
-			var sourceIDs []string
-			sourceIDs, err = queryFactSourceEvents(ctx, tx, scope, factIDs)
-			if err != nil {
-				return err
-			}
-			if len(sourceIDs) > 0 {
-				redacted, err := redactWhere(ctx, tx, scope, "id::text = ANY($3::text[])", sourceIDs)
-				if err != nil {
-					return err
-				}
-				tombstoned = append(tombstoned, redacted...)
-				res.Tombstones = len(tombstoned)
-			}
-		}
-
-		var closed int64
-		switch {
-		case sel.Before != nil:
-			tag, err := tx.Exec(ctx, `
-				UPDATE onemem.memory_facts
-				   SET valid_to = coalesce(valid_to, GREATEST(now(), valid_from + interval '1 microsecond')),
-				       tx_to = GREATEST(now(), tx_from + interval '1 microsecond'), updated_at = now()
-				 WHERE tenant_id = $1 AND user_id = $2
-				   AND valid_to IS NULL AND tx_to IS NULL
-				   AND created_at < $3
-				   AND coalesce(privacy->>'retention_class', '') <> 'legal_hold'`,
-				scope.TenantID, scope.UserID, *sel.Before)
-			if err != nil {
-				return fmt.Errorf("close facts: %w", err)
-			}
-			closed = tag.RowsAffected()
-		case len(factIDs) > 0:
-			tag, err := tx.Exec(ctx, `
-				UPDATE onemem.memory_facts
-				   SET valid_to = coalesce(valid_to, GREATEST(now(), valid_from + interval '1 microsecond')),
-				       tx_to = GREATEST(now(), tx_from + interval '1 microsecond'), updated_at = now()
-				 WHERE tenant_id = $1 AND user_id = $2
-				   AND valid_to IS NULL AND tx_to IS NULL
-				   AND id::text = ANY($3::text[])`,
-				scope.TenantID, scope.UserID, factIDs)
-			if err != nil {
-				return fmt.Errorf("close facts: %w", err)
-			}
-			closed = tag.RowsAffected()
-		case sel.SessionID != "":
-			tag, err := tx.Exec(ctx, `
-				UPDATE onemem.memory_facts
-				   SET valid_to = coalesce(valid_to, GREATEST(now(), valid_from + interval '1 microsecond')),
-				       tx_to = GREATEST(now(), tx_from + interval '1 microsecond'), updated_at = now()
-				 WHERE tenant_id = $1 AND user_id = $2
-				   AND valid_to IS NULL AND tx_to IS NULL
-				   AND source_event_ids && ARRAY(
-				       SELECT id FROM onemem.events WHERE tenant_id = $1 AND session_id::text = $3)`,
-				scope.TenantID, scope.UserID, sel.SessionID)
-			if err != nil {
-				return fmt.Errorf("close facts: %w", err)
-			}
-			closed = tag.RowsAffected()
-		case len(tombstoned) > 0:
-			tag, err := tx.Exec(ctx, `
-				UPDATE onemem.memory_facts
-				   SET valid_to = coalesce(valid_to, GREATEST(now(), valid_from + interval '1 microsecond')),
-				       tx_to = GREATEST(now(), tx_from + interval '1 microsecond'), updated_at = now()
-				 WHERE tenant_id = $1 AND user_id = $2
-				   AND valid_to IS NULL AND tx_to IS NULL
-				   AND source_event_ids && ARRAY(SELECT unnest($3::text[])::uuid)`,
-				scope.TenantID, scope.UserID, tombstoned)
-			if err != nil {
-				return fmt.Errorf("close facts: %w", err)
-			}
-			closed = tag.RowsAffected()
-		}
-		res.FactsClosed = int(closed)
-
-		// Facts keep their validity history but lose the content: a closed fact
-		// is still a row so provenance counters stay honest, and the statement
-		// and vector are what could leak the forgotten text.
-		factPred, factArg := forgetFactPredicate(sel, factIDs, tombstoned)
-		tag, err := tx.Exec(ctx, `
-			UPDATE onemem.memory_facts
-			   SET statement = '[REDACTED]',
-			       embedding = NULL,
-			       embedding_model = NULL,
-			       extra = '{}'::jsonb,
-			       privacy = coalesce(privacy, '{}'::jsonb) ||
-			                 jsonb_build_object('redacted', true, 'redacted_at', now()),
-			       updated_at = now()
-			 WHERE tenant_id = $1 AND user_id = $2 AND `+factPred+`
-			   AND (statement IS DISTINCT FROM '[REDACTED]' OR embedding IS NOT NULL)`,
-			scope.TenantID, scope.UserID, factArg)
-		if err != nil {
-			return fmt.Errorf("redact facts: %w", err)
-		}
-		res.Derived += int(tag.RowsAffected())
-		if err := pruneRedactedEntities(ctx, tx, scope.TenantID); err != nil {
-			return fmt.Errorf("prune entities: %w", err)
-		}
-
-		// Candidates are proposals derived from events; deleting them is safe
-		// because they are not part of the journal.
-		candPred, candArg := forgetCandidatePredicate(sel, factIDs, tombstoned)
-		tag, err = tx.Exec(ctx, `
-			DELETE FROM onemem.memory_candidates
-			 WHERE tenant_id = $1 AND user_id = $2 AND `+candPred,
-			scope.TenantID, scope.UserID, candArg)
-		if err != nil {
-			return fmt.Errorf("delete candidates: %w", err)
-		}
-		res.Candidates = int(tag.RowsAffected())
-
-		// Episodes quote the goal and the actions of the forgotten turns.
-		nEpisodes, err := forgetEpisodes(ctx, tx, scope, sel, tombstoned)
+		done, err := erase(ctx, tx, target)
 		if err != nil {
 			return err
 		}
-		res.Derived += nEpisodes
-
+		if sel.Before != nil {
+			if err := eraseRowsBefore(ctx, tx, target, *sel.Before, &done); err != nil {
+				return err
+			}
+		}
+		res.Tombstones = len(done.events) - done.summaries
+		res.FactsClosed = done.factsClosed
+		res.Candidates = done.candidates
+		res.Derived = done.derived()
 		if dryRun {
 			return errDryRun
 		}
-		if res.Tombstones > 0 || res.FactsClosed > 0 {
-			if _, err := tx.Exec(ctx,
-				`UPDATE onemem.users SET epoch_hot = epoch_hot + 1, updated_at = now()
-				  WHERE tenant_id = $1 AND id = $2`, scope.TenantID, scope.UserID); err != nil {
-				return fmt.Errorf("bump epoch_hot: %w", err)
-			}
+		if err := settleErasure(ctx, tx, target); err != nil {
+			return err
 		}
-		targetID := sel.SessionID
-		if targetID == "" && len(sel.EventIDs) > 0 {
-			targetID = sel.EventIDs[0]
+		if target.sessionID != "" {
+			sel.SessionID = target.sessionID
 		}
-		if targetID == "" && len(sel.FactIDs) > 0 {
-			targetID = sel.FactIDs[0]
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO onemem.forget_requests (id, tenant_id, user_id, scope, target_id, reason, status, report, completed_at)
-			VALUES ($1,$2,$3,$4,nullif($5,'')::uuid,$6,'done',$7,now())`,
-			res.ReceiptID, scope.TenantID, scope.UserID, forgetScope(sel), targetID, "api forget",
-			map[string]any{"tombstones": res.Tombstones, "facts_closed": res.FactsClosed,
-				"candidates": res.Candidates, "derived": res.Derived}); err != nil {
-			return fmt.Errorf("insert forget_request: %w", err)
-		}
-		return insertAuditTx(ctx, tx, scope, "memory.forget", "forget_request", res.ReceiptID,
-			map[string]any{"tombstones": res.Tombstones, "facts_closed": res.FactsClosed,
-				"candidates": res.Candidates, "derived": res.Derived, "scope": forgetScope(sel)})
+		return recordForget(ctx, tx, scope, sel, res)
 	})
 	if errors.Is(err, errDryRun) {
 		return res, nil
@@ -217,220 +62,207 @@ func (s *Store) Forget(ctx context.Context, scope domain.Scope, sel domain.Forge
 	return res, err
 }
 
-func forgetScope(sel domain.ForgetSelector) string {
-	switch {
-	case sel.SessionID != "":
-		return "session"
-	case sel.Query != "":
-		return "query"
-	case sel.Before != nil:
-		return "before"
-	case len(sel.FactIDs) > 0:
-		return "fact"
-	default:
-		return "event"
+func checkSelector(sel domain.ForgetSelector) error {
+	set := 0
+	for _, given := range []bool{sel.SessionID != "", len(sel.EventIDs) > 0, len(sel.FactIDs) > 0, sel.Query != "", sel.Before != nil} {
+		if given {
+			set++
+		}
 	}
+	if set != 1 {
+		return domain.ErrBadSelector
+	}
+	return nil
 }
 
-// forgetQueryLimit bounds how many facts one semantic forget may resolve. A
-// broader selector should be narrowed instead of deleting an unbounded set in
-// one transaction.
-const forgetQueryLimit = 10000
+// resolveForget turns a selector into the ids to erase. Events that an earlier
+// request already redacted are kept in the list, so repeating a forget still
+// reaches rows derived from them.
+func resolveForget(ctx context.Context, tx pgx.Tx, scope domain.Scope, sel domain.ForgetSelector) (erasure, error) {
+	out := erasureOf(scope)
+	var err error
+	switch {
+	case sel.SessionID != "":
+		if out.sessionID, err = resolveSession(ctx, tx, scope, sel.SessionID); err != nil {
+			return out, err
+		}
+		// Locked before its events are listed, so a turn that is being appended
+		// is either listed or comes after the forget.
+		if err := lockSession(ctx, tx, scope, out.sessionID); err != nil {
+			return out, err
+		}
+		out.events, err = selectIDs(ctx, tx, scope, `SELECT id::text FROM onemem.events
+			WHERE tenant_id = $1 AND user_id = $2 AND session_id = $3`, out.sessionID)
+	case len(sel.EventIDs) > 0:
+		out.events, err = selectIDs(ctx, tx, scope, `SELECT id::text FROM onemem.events
+			WHERE tenant_id = $1 AND user_id = $2 AND id = ANY($3::text[]::uuid[])`, validUUIDs(sel.EventIDs))
+	case sel.Before != nil:
+		out.keepHeld = true
+		out.facts, err = selectIDs(ctx, tx, scope, `SELECT id::text FROM onemem.memory_facts
+			WHERE tenant_id = $1 AND user_id = $2 AND created_at < $3 AND statement <> '[REDACTED]'`, *sel.Before)
+	default:
+		return resolveMemories(ctx, tx, scope, sel, out)
+	}
+	return out, err
+}
 
-// queryFactIDs resolves a semantic selector against the current fact index.
-func queryFactIDs(ctx context.Context, tx pgx.Tx, scope domain.Scope, query string, limit int) ([]string, error) {
+// resolveSession finds the session a caller names by its hub id or by its own
+// session name. Names are unique per agent only, so a credential that is not
+// bound to an agent can meet the same name twice; it must then use the id.
+func resolveSession(ctx context.Context, tx pgx.Tx, scope domain.Scope, name string) (string, error) {
+	id := ""
+	if domain.IsUUID(name) {
+		id = name
+	}
+	rows, err := tx.Query(ctx, `SELECT id::text FROM onemem.sessions
+		WHERE tenant_id = $1 AND user_id = $2
+		  AND (id = nullif($3, '')::uuid
+		       OR ($3 = '' AND host_session_id = $4 AND ($5 = '' OR agent_id = $5)))
+		LIMIT 2`, scope.TenantID, scope.UserID, id, name, scope.AgentID)
+	if err != nil {
+		return "", fmt.Errorf("resolve session: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("resolve session: %w", err)
+	case len(ids) == 0:
+		return "", domain.ErrNotFound
+	case len(ids) > 1:
+		return "", fmt.Errorf("%w: several agents have a session with this name; use the session UUID", domain.ErrBadSelector)
+	}
+	return ids[0], nil
+}
+
+// resolveMemories handles the selectors that name memories by id or by text.
+func resolveMemories(ctx context.Context, tx pgx.Tx, scope domain.Scope, sel domain.ForgetSelector, out erasure) (erasure, error) {
+	register, err := registerEvents(ctx, tx, scope, sel)
+	if err != nil {
+		return out, err
+	}
+	out.events, out.facts = register, sel.FactIDs
+	if sel.Query != "" {
+		if out.facts, err = queryFactIDs(ctx, tx, scope, sel.Query); err != nil {
+			return out, err
+		}
+		turns, err := queryEventIDs(ctx, tx, scope, sel.Query)
+		if err != nil {
+			return out, err
+		}
+		out.events = append(out.events, turns...)
+	}
+	sources, err := selectIDs(ctx, tx, scope, `SELECT DISTINCT unnest(source_event_ids)::text FROM onemem.memory_facts
+		WHERE tenant_id = $1 AND user_id = $2 AND id = ANY($3::text[]::uuid[])`, validUUIDs(out.facts))
+	if err != nil {
+		return out, err
+	}
+	// The turns that produced the facts say the same thing, and recall reads turns
+	// too: a fact erased alone would come back in the words of its source.
+	out.events = append(out.events, sources...)
+	return out, nil
+}
+
+func selectIDs(ctx context.Context, tx pgx.Tx, scope domain.Scope, query string, arg any) ([]string, error) {
+	rows, err := tx.Query(ctx, query, scope.TenantID, scope.UserID, arg)
+	if err != nil {
+		return nil, fmt.Errorf("resolve forget selector: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("resolve forget selector: %w", err)
+	}
+	return ids, nil
+}
+
+// queryFactIDs resolves a semantic selector against the facts recall can
+// return, including those that valid_at still reaches.
+func queryFactIDs(ctx context.Context, tx pgx.Tx, scope domain.Scope, query string) ([]string, error) {
 	terms := fts.Terms(query)
 	if len(terms) == 0 {
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `
 		SELECT id::text FROM onemem.memory_facts
-		 WHERE tenant_id = $1 AND user_id = $2
-		   AND valid_to IS NULL AND tx_to IS NULL
+		 WHERE tenant_id = $1 AND user_id = $2 AND tx_to IS NULL
 		   AND (statement_tsv @@ to_tsquery('simple', $3)
 		        OR position(lower($5) in lower(statement)) > 0)
 		 ORDER BY created_at DESC
-		 LIMIT $4`, scope.TenantID, scope.UserID, fts.PGQuery(terms, false), limit, query)
+		 LIMIT $4`, scope.TenantID, scope.UserID, fts.PGQuery(terms, false), forgetQueryLimit, query)
 	if err != nil {
 		return nil, fmt.Errorf("resolve forget query: %w", err)
 	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// queryFactSourceEvents returns the journal events that produced the facts a
-// semantic selector matched, so their content can be redacted as well.
-func queryFactSourceEvents(ctx context.Context, tx pgx.Tx, scope domain.Scope, factIDs []string) ([]string, error) {
-	if len(factIDs) == 0 {
+// queryEventIDs finds the turns that say it themselves. Recall reads the journal,
+// so a turn nothing was extracted from has to be reachable too.
+func queryEventIDs(ctx context.Context, tx pgx.Tx, scope domain.Scope, query string) ([]string, error) {
+	terms := fts.Terms(query)
+	if len(terms) == 0 {
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT DISTINCT unnest(source_event_ids)::text FROM onemem.memory_facts
-		 WHERE tenant_id = $1 AND user_id = $2 AND id::text = ANY($3::text[])`,
-		scope.TenantID, scope.UserID, factIDs)
+		SELECT id::text FROM onemem.events
+		 WHERE tenant_id = $1 AND user_id = $2 AND content_tsv @@ to_tsquery('simple', $3)
+		 ORDER BY received_at DESC
+		 LIMIT $4`, scope.TenantID, scope.UserID, fts.PGQuery(terms, false), forgetQueryLimit)
 	if err != nil {
-		return nil, fmt.Errorf("resolve forget sources: %w", err)
+		return nil, fmt.Errorf("resolve forget query: %w", err)
 	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func forgetFactPredicate(sel domain.ForgetSelector, factIDs, tombstoned []string) (string, any) {
-	switch {
-	case sel.Before != nil:
-		return `created_at < $3 AND coalesce(privacy->>'retention_class', '') <> 'legal_hold'`, *sel.Before
-	case len(factIDs) > 0:
-		return `id::text = ANY($3::text[])`, factIDs
-	case sel.SessionID != "":
-		return `source_event_ids && ARRAY(SELECT id FROM onemem.events WHERE tenant_id = $1 AND session_id::text = $3)`, sel.SessionID
-	default:
-		return `source_event_ids && ARRAY(SELECT unnest($3::text[])::uuid)`, tombstoned
-	}
-}
-
-func forgetCandidatePredicate(sel domain.ForgetSelector, factIDs, tombstoned []string) (string, any) {
-	switch {
-	case sel.Before != nil:
-		return `created_at < $3`, *sel.Before
-	case len(factIDs) > 0:
-		// A candidate for a forgotten fact is matched through the fact's source
-		// events, which the caller resolves before this runs.
-		return `source_event_ids && ARRAY(
-			SELECT unnest(source_event_ids) FROM onemem.memory_facts
-			 WHERE tenant_id = $1 AND user_id = $2 AND id::text = ANY($3::text[]))`, factIDs
-	case sel.SessionID != "":
-		return `source_event_ids && ARRAY(SELECT id FROM onemem.events WHERE tenant_id = $1 AND session_id::text = $3)`, sel.SessionID
-	default:
-		return `source_event_ids && ARRAY(SELECT unnest($3::text[])::uuid)`, tombstoned
-	}
-}
-
-func redactWhere(ctx context.Context, tx pgx.Tx, scope domain.Scope, where string, arg any) ([]string, error) {
-	// Events are append-only and the application role may only update the
-	// content columns directly, so the payload scrub runs through a definer
-	// function that keeps the same tenant/user predicate.
-	selectQ := `SELECT id::text FROM onemem.events
-	             WHERE tenant_id = $1 AND user_id = $2 AND ` + where + `
-	               AND (content IS DISTINCT FROM '[REDACTED]' OR tool IS NOT NULL OR note IS NOT NULL
-	                    OR decision IS NOT NULL OR extra IS DISTINCT FROM '{}'::jsonb)`
-	rows, err := tx.Query(ctx, selectQ, scope.TenantID, scope.UserID, arg)
-	if err != nil {
-		return nil, fmt.Errorf("select tombstone events: %w", err)
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-
-	redacted, err := tx.Query(ctx,
-		`SELECT r::text FROM onemem.redact_events($1::uuid, $2::uuid, $3::uuid[]) AS r`,
-		scope.TenantID, scope.UserID, ids)
-	if err != nil {
-		return nil, fmt.Errorf("tombstone events: %w", err)
-	}
-	defer redacted.Close()
-	var out []string
-	for redacted.Next() {
-		var id string
-		if err := redacted.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, redacted.Err()
-}
-
-// MaxCompactionGeneration returns the highest summary generation for a session.
-func (s *Store) MaxCompactionGeneration(ctx context.Context, scope domain.Scope, sessionID string) (int, error) {
-	var gen int
-	err := s.withTenant(ctx, scope, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
-			SELECT coalesce(max((compaction->>'generation')::int), 0)
-			  FROM onemem.events
-			 WHERE tenant_id = $1 AND user_id = $2 AND session_id::text = $3
-			   AND kind = 'compaction' AND compaction->>'phase' = 'post'`,
-			scope.TenantID, scope.UserID, sessionID).Scan(&gen)
-	})
-	return gen, err
-}
-
-// ListFacts returns every current fact for export.
-func (s *Store) ListFacts(ctx context.Context, scope domain.Scope) ([]domain.FactHit, error) {
-	var out []domain.FactHit
-	err := s.withTenant(ctx, scope, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			SELECT id::text, kind, statement, confidence, valid_from, source_event_ids::text[]
-			  FROM onemem.memory_facts
-			 WHERE tenant_id = $1 AND user_id = $2 AND valid_to IS NULL AND tx_to IS NULL
-			 ORDER BY valid_from, id`, scope.TenantID, scope.UserID)
+// eraseRowsBefore deletes the projections the before selector reaches by their
+// own time, because it leaves the journal and so has no event ids to go by.
+func eraseRowsBefore(ctx context.Context, tx pgx.Tx, e erasure, before time.Time, out *erased) error {
+	const notHeld = ` AND NOT EXISTS (
+		SELECT 1 FROM onemem.events ev
+		 WHERE ev.tenant_id = $1 AND ev.id = event_id AND ev.privacy->>'retention_class' = 'legal_hold')`
+	for _, d := range []struct {
+		table, pred string
+		count       *int
+	}{
+		{"memory_candidates", "created_at < $3", &out.candidates},
+		{"episodes", "started_at < $3", &out.episodes},
+		{"lessons", "created_at < $3" + notHeld, &out.lessons},
+		{"decisions", "created_at < $3" + notHeld, &out.decisions},
+		{"habit_observations", "created_at < $3" + notHeld, &out.habits},
+		{"recall_traces", "created_at < $3", new(int)},
+	} {
+		n, err := deleteDerived(ctx, tx, e, d.table, d.pred, before.UTC())
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var f domain.FactHit
-			if err := rows.Scan(&f.ID, &f.Kind, &f.Statement, &f.Confidence, &f.ValidFrom, &f.SourceEventIDs); err != nil {
-				return err
-			}
-			out = append(out, f)
-		}
-		return rows.Err()
-	})
-	return out, err
+		*d.count += n
+	}
+	return nil
 }
 
-// ListSessions returns sessions for export.
-func (s *Store) ListSessions(ctx context.Context, scope domain.Scope) ([]domain.Session, error) {
-	var out []domain.Session
-	err := s.withTenant(ctx, scope, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			SELECT id::text, tenant_id::text, user_id::text, agent_id, host_session_id,
-			       coalesce(parent_session_id::text,''), source, status, coalesce(cwd,''),
-			       coalesce(model,''), last_seq, started_at, ended_at
-			  FROM onemem.sessions WHERE tenant_id = $1 AND user_id = $2 ORDER BY started_at, id`,
-			scope.TenantID, scope.UserID)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var x domain.Session
-			if err := rows.Scan(&x.ID, &x.TenantID, &x.UserID, &x.AgentID, &x.HostSessionID,
-				&x.ParentSessionID, &x.Source, &x.Status, &x.Cwd, &x.Model,
-				&x.LastSeq, &x.StartedAt, &x.EndedAt); err != nil {
-				return err
-			}
-			out = append(out, x)
-		}
-		return rows.Err()
-	})
-	return out, err
+func recordForget(ctx context.Context, tx pgx.Tx, scope domain.Scope, sel domain.ForgetSelector, res domain.ForgetResult) error {
+	kind, target := "event", ""
+	switch {
+	case sel.SessionID != "":
+		kind, target = "session", sel.SessionID
+	case sel.Query != "":
+		kind = "query"
+	case sel.Before != nil:
+		kind = "before"
+	case len(sel.FactIDs) > 0:
+		kind, target = "fact", sel.FactIDs[0]
+	default:
+		target = sel.EventIDs[0]
+	}
+	if !domain.IsUUID(target) {
+		target = ""
+	}
+	report := map[string]any{"tombstones": res.Tombstones, "facts_closed": res.FactsClosed,
+		"candidates": res.Candidates, "derived": res.Derived}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO onemem.forget_requests (id, tenant_id, user_id, scope, target_id, reason, status, report, completed_at)
+		VALUES ($1,$2,$3,$4,nullif($5,'')::uuid,$6,'done',$7,now())`,
+		res.ReceiptID, scope.TenantID, scope.UserID, kind, target, "api forget", report); err != nil {
+		return fmt.Errorf("insert forget_request: %w", err)
+	}
+	report["scope"] = kind
+	return insertAuditTx(ctx, tx, scope, "memory.forget", "forget_request", res.ReceiptID, report)
 }

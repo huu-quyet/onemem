@@ -37,7 +37,7 @@ func TestDoctorReportsEveryOperationsCheck(t *testing.T) {
 	cfg := migratedConfig(t)
 	cfg.DBURL = servingLogin(t, cfg.DBURL)
 	rep := doctor.Run(context.Background(), cfg)
-	for _, name := range []string{"db", "schema", "fts", "epochs", "fk-session", "branch", "cache", "disk", "clock", "policy-file", "storage"} {
+	for _, name := range []string{"db", "schema", "fts", "fk-session", "branch", "cache", "disk", "clock", "policy-file", "storage"} {
 		if !hasCheck(rep, name, doctor.StatusOK) {
 			t.Errorf("check %q not ok: %+v", name, rep.Checks)
 		}

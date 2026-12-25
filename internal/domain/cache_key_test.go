@@ -14,17 +14,18 @@ func TestCacheKeysSeparateScopes(t *testing.T) {
 		"user":    func(s *Scope) { s.UserID = "bob" },
 		"agent":   func(s *Scope) { s.AgentID = "other" },
 		"project": func(s *Scope) { s.ScopeKey = "" },
+		"groups":  func(s *Scope) { s.Groups = "/1/ORG1" },
 	}
 	for name, tc := range map[string]struct {
 		key  func(Scope) string
 		vary []string
 	}{
-		"cold": {func(s Scope) string { return ColdCacheKey(s, 7, "sel", 8000, "pv") }, []string{"tenant", "user", "agent"}},
+		"cold": {func(s Scope) string { return ColdCacheKey(s, 7, "sel", 8000, "pv") }, []string{"tenant", "user", "agent", "groups"}},
 		"retrieval": {func(s Scope) string { return RetrievalCacheKey(s, "qh", "1", "f", "pv") },
 			[]string{"tenant", "user", "project"}},
 		"semantic": {func(s Scope) string { return SemanticCacheKey(s, "qh", "1", "f", "pv") },
 			[]string{"tenant", "user", "agent", "project"}},
-		"extraction": {func(s Scope) string { return ExtractionCacheKey(s, "m", "p1", "hash") }, []string{"tenant", "user"}},
+		"extraction": {func(s Scope) string { return ExtractionCacheKey(s, "m", "p1", "pv1", "hash") }, []string{"tenant", "user"}},
 	} {
 		key := tc.key(base)
 		if !strings.HasPrefix(key, "t:acme:u:alice:") {

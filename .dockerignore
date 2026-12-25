@@ -6,6 +6,8 @@
 bin
 dist
 plans
+reports
+docs
 brand
 *.exe
 *.test
@@ -16,7 +18,12 @@ coverage.out
 *.db-wal
 *.sqlite
 *.sqlite3
-.env
-.env.*
-!.env.example
+**/.env
+**/.env.*
+**/*.env
+!**/.env.example
+**/node_modules
+**/.venv
+.claude
+.onemem
 *.local

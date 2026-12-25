@@ -14,4 +14,7 @@ type Store interface {
 	RecallFactsVector(ctx context.Context, s domain.Scope, q domain.Query, vec []float32) ([]domain.FactHit, error)
 	RecallFactsGraph(ctx context.Context, s domain.Scope, q domain.Query) ([]domain.FactHit, error)
 	RecallEvents(ctx context.Context, s domain.Scope, q domain.Query) ([]domain.EventHit, error)
+	RecallLessons(ctx context.Context, s domain.Scope, q domain.Query) ([]domain.LessonHit, error)
+	RecallDecisions(ctx context.Context, s domain.Scope, q domain.Query) ([]domain.DecisionHit, error)
+	RecallDecisionsVector(ctx context.Context, s domain.Scope, q domain.Query, vec []float32) ([]domain.DecisionHit, error)
 }

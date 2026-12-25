@@ -11,7 +11,7 @@ import (
 	"github.com/huu-quyet/onemem/internal/domain/event"
 )
 
-const fixturesDir = "../../../docs/fixtures"
+const fixturesDir = "../../../api/fixtures"
 
 func loadFixtures(t *testing.T) map[string]map[string]any {
 	t.Helper()

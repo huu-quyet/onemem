@@ -66,6 +66,9 @@ func (failingJudge) Name() string { return "model:failing" }
 func (failingJudge) Score(context.Context, string, string, string) (float64, error) {
 	return 0, errors.New("judge unavailable")
 }
+func (failingJudge) FreeOfOld(context.Context, string, string, string) (float64, error) {
+	return 0, errors.New("judge down")
+}
 func (failingJudge) Abstains(context.Context, string, string) (float64, error) {
 	return 0, errors.New("judge down")
 }

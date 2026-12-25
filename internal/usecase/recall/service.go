@@ -6,6 +6,7 @@ package recall
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"time"
@@ -24,8 +25,9 @@ import (
 type Store interface {
 	retrieve.Store
 	memory.RegistryStore
-	Epochs(ctx context.Context, s domain.Scope) (cold, hot int64, err error)
+	CacheVersions(ctx context.Context, s domain.Scope) (domain.CacheVersions, error)
 	ActiveProfile(ctx context.Context, s domain.Scope) (domain.Profile, bool, error)
+	Habits(ctx context.Context, s domain.Scope, q domain.HabitQuery) ([]domain.Habit, error)
 	RecentQueries(ctx context.Context, s domain.Scope, excludeSessionID string, limit int) ([]domain.QuerySample, error)
 }
 
@@ -38,6 +40,10 @@ type Service struct {
 	Caches   Caches
 	// OnCacheHit observes a hit by layer name; nil observes nothing.
 	OnCacheHit func(layer string)
+	// Traces is optional; it records what each request was answered with.
+	Traces *TraceLog
+	// Now is the clock habits are aged against; nil means time.Now in UTC.
+	Now func() time.Time
 
 	flights singleflight.Group
 }
@@ -60,6 +66,8 @@ type Result struct {
 	Semantic  string
 	EpochHot  int64
 	Degraded  []string
+	// TraceID names the stored trace, for feedback. Empty when none was kept.
+	TraceID string
 }
 
 // Item is one recalled memory. The JSON names are the cache format.
@@ -73,6 +81,10 @@ type Item struct {
 	ValidTo    *time.Time `json:"valid_to,omitempty"`
 	EventIDs   []string   `json:"event_ids,omitempty"`
 	Tokens     int        `json:"tokens"`
+	// Status is set on decisions only.
+	Status string `json:"status,omitempty"`
+	// Sources names the retrieval sources that found the item.
+	Sources []string `json:"sources,omitempty"`
 }
 
 // snapshot is the state every part of one request must agree on.
@@ -80,7 +92,11 @@ type snapshot struct {
 	scope               domain.Scope
 	policy              policy.Resolved
 	epochCold, epochHot int64
+	journal             int64
 	indexVersion        string
+	// versioned is false when a version could not be read: nothing may then be
+	// taken from a cache or stored in one.
+	versioned bool
 	// embedder is shared by retrieval and registry selection, so a request pays
 	// for at most one query embedding. Nil without an embedding model.
 	embedder llm.Embedder
@@ -93,6 +109,7 @@ func (s *Service) Recall(ctx context.Context, scope domain.Scope, req Request, r
 	if err != nil {
 		return Result{}, err
 	}
+	started := time.Now()
 	snap := s.snapshot(ctx, scope, resolved)
 	out := Result{Items: []Item{}, EpochHot: snap.epochHot}
 
@@ -104,19 +121,26 @@ func (s *Service) Recall(ctx context.Context, scope domain.Scope, req Request, r
 	out.Retrieval, out.Semantic = s.cacheStatus(from, resolved.Policy)
 	out.Degraded = append(out.Degraded, facts.Degraded...)
 
-	profileText := ""
+	var profile domain.Profile
 	if p.profile {
-		profile, ok, err := s.Store.ActiveProfile(ctx, scope)
+		active, ok, err := s.Store.ActiveProfile(ctx, scope)
 		if err != nil {
 			return Result{}, err
 		}
 		if ok {
-			profileText = profile.Rendered
+			profile = active
 			out.Items = append(out.Items, Item{
 				ID: profile.ID, Kind: "profile", Content: profile.Rendered, Score: 1, Confidence: 1,
 				EventIDs: profile.SourceEventIDs, Tokens: profile.TokenCount,
 			})
 		}
+	}
+	var habits []Item
+	if p.habits {
+		if habits, err = s.habits(ctx, scope); err != nil {
+			return Result{}, err
+		}
+		out.Items = append(out.Items, habits...)
 	}
 	out.Items = append(out.Items, facts.Items...)
 
@@ -138,28 +162,32 @@ func (s *Service) Recall(ctx context.Context, scope domain.Scope, req Request, r
 
 	if p.withContext {
 		var packed []Item
-		if p.facts {
+		if p.stored {
 			packed = facts.Items
 		}
-		out.Context = s.render(ctx, snap, p.budget, packed, profileText, selection)
+		out.Context = s.render(ctx, snap, p.budget, habits, packed, profile, selection)
 	}
+	out.TraceID = s.trace(snap, req, from, out, time.Since(started))
 	return out, nil
 }
 
-// snapshot reads the versions the caches depend on. A failed read leaves zero:
-// recall still answers, from entries of epoch zero or from the store.
+// snapshot reads the versions the caches depend on. After a failed read recall
+// still answers, from the store alone.
 func (s *Service) snapshot(ctx context.Context, scope domain.Scope, resolved policy.Resolved) snapshot {
 	snap := snapshot{scope: scope, policy: resolved, indexVersion: "0"}
-	if cold, hot, err := s.Store.Epochs(ctx, scope); err == nil {
-		snap.epochCold, snap.epochHot = cold, hot
+	versions, epochErr := s.Store.CacheVersions(ctx, scope)
+	if epochErr == nil {
+		snap.epochCold, snap.epochHot, snap.journal = versions.Cold, versions.Hot, versions.Journal
 	}
 	var version int64
-	if meta, err := s.Store.IndexMeta(ctx); err == nil {
+	meta, metaErr := s.Store.IndexMeta(ctx)
+	if metaErr == nil {
 		version = meta.Version
 		snap.indexVersion = strconv.FormatInt(version, 10)
 	}
+	snap.versioned = epochErr == nil && (metaErr == nil || errors.Is(metaErr, domain.ErrNotFound))
 	if emb := s.Retriever.Embedder; emb != nil {
-		if s.Caches.Embeddings != nil {
+		if s.Caches.Embeddings != nil && snap.versioned {
 			emb = s.Caches.Embeddings.Wrap(emb, scope.TenantID, version)
 		}
 		snap.embedder = llm.NewQueryMemo(emb)

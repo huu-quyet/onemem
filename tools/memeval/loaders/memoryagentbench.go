@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// MemoryAgentBench ships as Parquet; this loader reads the JSONL export
-// described in docs/testing.md §15. The public splits store the haystack as a
+// MemoryAgentBench ships as Parquet; this loader reads a JSONL export
+// of it, one row per line. The public splits store the haystack as a
 // single long document with no session boundaries, so instances loaded from
 // such rows carry no gold sessions and score only latency/token metrics.
 const memoryAgentBenchMaxContext = 2 << 20

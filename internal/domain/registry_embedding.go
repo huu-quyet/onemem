@@ -5,13 +5,17 @@ import (
 	"strings"
 )
 
+// EmbeddingKindFact is a fact in the embedding queue.
+const EmbeddingKindFact = "fact"
+
 // Registry row kinds the embedding queue hands out.
 const (
 	RegistryKindSkill     = "skill"
 	RegistryKindProcedure = "procedure"
+	RegistryKindDecision  = "decision"
 )
 
-// RegistryWorkItem identifies one skill or procedure version that still needs a
+// RegistryWorkItem identifies one decision, or skill or procedure version, that still needs a
 // vector. Like WorkItem it carries coordinates only: the worker re-enters the
 // tenant scope before it reads the row.
 type RegistryWorkItem struct {
@@ -34,6 +38,12 @@ func SkillEmbeddingText(sk Skill) string {
 func ProcedureEmbeddingText(p Procedure) string {
 	parts := append([]string{p.Name, p.Goal}, p.Steps...)
 	return joinNonEmpty(parts...)
+}
+
+// DecisionEmbeddingText is the text the embedding model sees for a decision, the
+// same fields its full-text index covers.
+func DecisionEmbeddingText(d Decision) string {
+	return joinNonEmpty(d.Statement, d.Topic, d.Rationale)
 }
 
 // SkillSearchText is the body the lexical ranker scores for a skill that

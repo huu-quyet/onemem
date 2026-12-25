@@ -34,7 +34,7 @@ func TestRedTeamIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

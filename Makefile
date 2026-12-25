@@ -18,17 +18,19 @@ vet:
 
 sync-schema:
 	go run ./tools/syncschema -write
+	go run ./tools/tsgen
 
 check-schema:
 	go run ./tools/syncschema -check
+	go run ./tools/tsgen -check
 
-# Phase 2 harness: three passes over the hand-written sets, report written to
-# docs/reports/. Needs a PostgreSQL superuser DSN. This
-# measures the current fused pipeline; a P0 baseline needs -lexical-baseline.
+# Three passes over the hand-written sets, report written to
+# reports/. Needs a PostgreSQL superuser DSN. This
+# measures the current fused pipeline; a lexical baseline needs -lexical-baseline.
 eval:
 	go run ./tools/memeval -dsn "$(ONEMEM_TEST_PG_DSN)" -repeats 3 -tag eval
 
-# Retrieval benchmarks for pprof attribution; see docs/testing.md §11.
+# Retrieval benchmarks for pprof attribution.
 bench:
 	go test -run NoTestMatchesThisName -bench . -benchmem ./test/e2e/
 

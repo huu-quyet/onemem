@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/huu-quyet/onemem/internal/domain/event"
 	"github.com/huu-quyet/onemem/internal/domain/policy"
 	"github.com/huu-quyet/onemem/internal/platform/config"
+	"github.com/huu-quyet/onemem/internal/usecase/recall"
 )
 
 type harness struct {
@@ -30,8 +32,11 @@ type harness struct {
 	token  string
 	tenant string
 	user   string
+	traces *recall.TraceLog
 }
 
+// newHarness serves st. Close st with t.Cleanup before calling it: a deferred
+// Close runs ahead of the cleanup here, which still writes traces.
 func newHarness(t *testing.T, cfg config.Config, st *postgres.Store, a auth.Authenticator, token string) *harness {
 	t.Helper()
 	return newHarnessWithCache(t, cfg, st, a, token, nil)
@@ -49,13 +54,18 @@ func newHarnessWithCache(t *testing.T, cfg config.Config, st *postgres.Store, a 
 	if err != nil {
 		t.Fatalf("policy version: %v", err)
 	}
-	srv := httpserver.New(cfg, st, pol, pv, a, "test")
+	traces := recall.NewTraceLog(st, 24*time.Hour, func(n int) { t.Errorf("%d recall traces dropped", n) })
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = traces.Run(ctx) }()
+	t.Cleanup(func() { stop(); <-done })
+	srv := httpserver.New(cfg, st, pol, pv, a, "test").WithRecallTraces(traces)
 	if c != nil {
 		srv = srv.WithCache(c)
 	}
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return &harness{t: t, srv: ts, st: st, pol: pol, token: token}
+	return &harness{t: t, srv: ts, st: st, pol: pol, token: token, traces: traces}
 }
 
 func (h *harness) do(method, path string, body any) (int, []byte) {
@@ -133,21 +143,23 @@ func fixturesDir(t *testing.T) string {
 		t.Fatalf("getwd: %v", err)
 	}
 	for i := 0; i < 6; i++ {
-		candidate := filepath.Join(dir, "docs", "fixtures")
+		candidate := filepath.Join(dir, "api", "fixtures")
 		if _, err := os.Stat(filepath.Join(candidate, "event-session-start.json")); err == nil {
 			return candidate
 		}
 		dir = filepath.Dir(dir)
 	}
-	t.Fatalf("docs/fixtures not found")
+	t.Fatalf("api/fixtures not found")
 	return ""
 }
 
-func (h *harness) recall(query string) (int, recallResponse) {
+func (h *harness) recall(query string, kinds ...string) (int, recallResponse) {
 	h.t.Helper()
-	status, body := h.do(http.MethodPost, "/v1/recall", map[string]any{
-		"query": query, "budget_tokens": 4000, "include_context": true,
-	})
+	req := map[string]any{"query": query, "budget_tokens": 4000, "include_context": true}
+	if len(kinds) > 0 {
+		req["kinds"] = kinds
+	}
+	status, body := h.do(http.MethodPost, "/v1/recall", req)
 	var r recallResponse
 	if err := json.Unmarshal(body, &r); err != nil {
 		h.t.Fatalf("recall decode: %v (%s)", err, body)

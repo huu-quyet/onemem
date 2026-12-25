@@ -3,10 +3,13 @@ package auth
 import (
 	"context"
 	"crypto/rsa"
+	"fmt"
 	"regexp"
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/huu-quyet/onemem/internal/domain"
 )
 
 func newFederated(t *testing.T, cfg FederatedConfig, dir *fakeDir, pemPath string) Authenticator {
@@ -158,5 +161,49 @@ func TestFederatedRefusesSharedKeySetForIssuers(t *testing.T) {
 	}
 	if _, err := two.Keyfunc(&jwt.Token{}); err == nil {
 		t.Fatal("unbound multi-source key set verified a token directly")
+	}
+}
+
+// TestFederatedGroupsClaim reads the groups only from the configured claim, whole
+// names only.
+func TestFederatedGroupsClaim(t *testing.T) {
+	key, path := testKey(t)
+	many := make([]any, maxClaimGroups+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("g%d", i)
+	}
+	for name, tc := range map[string]struct {
+		setting string
+		claim   any
+		want    domain.GroupRefs
+		refused bool
+	}{
+		"off by default":              {"", []any{"/1"}, "", false},
+		"absent":                      {"groups", nil, "", false},
+		"one group":                   {"groups", "/1/ORG1", "/1/ORG1", false},
+		"list, sorted and unique":     {"groups", []any{"/2", "/1", "/2"}, "/1 /2", false},
+		"a name with a space":         {"groups", []any{"Domain Admins", "/1"}, "/1", false},
+		"a string is one name":        {"groups", "/1 /2", "", false},
+		"not strings":                 {"groups", []any{"/1", 7}, "", true},
+		"an object":                   {"groups", map[string]any{"/1": true}, "", true},
+		"more than the server allows": {"groups", many, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newFederated(t, FederatedConfig{Issuer: "https://issuer.test", JIT: true, GroupsClaim: tc.setting}, &fakeDir{}, path)
+			claims := baseClaims()
+			if tc.claim != nil {
+				claims["groups"] = tc.claim
+			}
+			p, err := a.Authenticate(context.Background(), request(t, sign(t, key, jwt.SigningMethodRS256, claims)))
+			if tc.refused {
+				if code := codeOf(t, err); code != "unauthenticated" {
+					t.Fatalf("code = %s", code)
+				}
+				return
+			}
+			if err != nil || p.Groups != tc.want {
+				t.Fatalf("groups = %q, %v; want %q", p.Groups, err, tc.want)
+			}
+		})
 	}
 }

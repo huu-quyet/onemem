@@ -37,9 +37,14 @@ func PurgeOnce(ctx context.Context, cfg RetentionConfig) (domain.PurgeResult, er
 		}
 		total.Facts += res.Facts
 		total.Events += res.Events
-		if res.Facts > 0 || res.Events > 0 {
+		total.Episodes += res.Episodes
+		total.Decisions += res.Decisions
+		total.Lessons += res.Lessons
+		total.Habits += res.Habits
+		if res.Facts+res.Events+res.Episodes+res.Decisions+res.Lessons+res.Habits > 0 {
 			cfg.Log.Info("retention purge", "tenant_id", tenantID,
-				"facts", res.Facts, "events", res.Events)
+				"facts", res.Facts, "events", res.Events, "episodes", res.Episodes,
+				"decisions", res.Decisions, "lessons", res.Lessons, "habits", res.Habits)
 		}
 	}
 	return total, nil

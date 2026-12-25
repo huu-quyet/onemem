@@ -1,86 +1,91 @@
-# Local development models
+# Model endpoints: chat, embeddings and rerank
 
-P1 can embed and summarize text with a model that runs on your own machine. The
-hub talks to it over the OpenAI-compatible wire protocol, so any server that
-speaks `/v1/embeddings` and `/v1/chat/completions` works; the process plane only
-needs a base URL, a model name and the width of the vectors the model emits.
+OneMem can use three kinds of model, each optional:
 
-Two consequences follow from that design and are worth stating plainly:
+- A **chat** model for extraction, summaries and query rewriting.
+- An **embedding** model for vector search over facts, decisions and queries.
+- A **rerank** model that reorders the top recall candidates.
 
-- **The policy plane never carries an endpoint or a credential.** A policy may
-  name a profile and cap a daily token budget (`models.summary.budget_tokens_per_day`),
-  nothing else. Endpoints, keys and tuning live in environment variables, so a leaked policy cannot point the hub at someone else's
-  server.
-- **An absent model is a supported state.** Without an embedder the hub keeps
-  serving lexical recall and reports `degraded=no_embedding`; without a summary
-  model compaction uses the deterministic heuristic. Nothing fails closed.
+A server works without any of them. Without an embedding model, recall uses
+word matching and the journal, and reports `degraded: no_embedding`. Without a
+chat model, extraction does not run and summaries use a rule-based fallback.
+Nothing fails closed.
 
-## Configure
+The models speak the OpenAI-compatible wire protocol, so any server that offers
+`/v1/chat/completions` and `/v1/embeddings` works. That includes hosted APIs,
+vLLM, llama.cpp, Ollama and LiteLLM. OneMem has no provider presets. A provider
+is just a base URL.
 
-OneMem reads three endpoints from the environment. Each one is on when its
-`BASE_URL` is set.
+## 1. Where the endpoints are set
+
+Model endpoints are set only by environment variables. The memory policy never
+carries an endpoint, a key or tuning values. The policy can only name a model
+profile and cap the daily token budget, so a copied policy cannot point the
+server at someone else's model.
 
 | Prefix | Used for | Wire format |
 |---|---|---|
-| `ONEMEM_LLM_` | extraction, compaction summaries, query rewrite | OpenAI `/chat/completions` |
-| `ONEMEM_EMBEDDING_` | facts, entities, skills, procedures, queries | OpenAI `/embeddings` |
-| `ONEMEM_RERANK_` | rerank | Cohere or TEI; OpenAI defines none |
+| `ONEMEM_LLM_` | Extraction, summaries, query rewriting | Chat completions |
+| `ONEMEM_EMBEDDING_` | Facts, decisions and queries | Embeddings, or a batch route |
+| `ONEMEM_RERANK_` | Reranking recall candidates | Cohere or TEI |
 
-Every endpoint takes the same four variables:
+An endpoint is switched on by its `BASE_URL`. Every endpoint takes these suffixes:
 
 | Suffix | Meaning |
 |---|---|
-| `BASE_URL` | server address including the version segment, e.g. `https://api.openai.com/v1` |
-| `MODEL` | model name; required, except for a TEI rerank server, which hosts one model |
-| `API_KEY` | bearer key; leave empty for a local server |
-| `API_KEY_FILE` | file holding the key, instead of `API_KEY`; must be `0600` (not checked on Windows) |
-
-Copy `deploy/env/local-models.env.example` for a working local setup. OneMem
-has no provider presets: any OpenAI-compatible server (OpenAI, vLLM, llama.cpp,
-Ollama, LiteLLM) is just a base URL.
+| `BASE_URL` | Server address, including the version segment, such as `https://api.example.com/v1` |
+| `MODEL` | Model name. Required, except for a TEI rerank server, which hosts one model. |
+| `API_KEY` | Sent as `Authorization: Bearer`. Leave it empty for a local server. |
+| `API_KEY_FILE` | A file that holds the key instead of `API_KEY`. Use one or the other. On Linux and macOS the file must be mode `0600`. |
+| `AUTH_HEADER` | Send the key in this header instead, for example `X-API-Key` |
+| `HEADERS` | A JSON object of extra headers, such as `{"X-Org":"7"}`. Do not put credentials here. |
 
 Optional tuning, by suffix:
 
 | Suffix | Endpoints | Default | Meaning |
 |---|---|---|---|
-| `TIMEOUT_MS` | all | per client | deadline of one call |
-| `EXTRA_BODY` | LLM, embedding | — | JSON object merged into every request, e.g. `{"chat_template_kwargs":{"enable_thinking":false}}` |
-| `MAX_RETRIES` | LLM, embedding | `0` (max `5`) | retries for document embeddings and chat; query embeddings never retry |
-| `RETRY_BACKOFF_MS` | same | `200` | base of the exponential backoff with jitter (capped at 5 s) |
-| `CIRCUIT_FAILURES` | same | `5` | consecutive retryable failures (timeouts, 429, 5xx) that open the breaker; `-1` disables it |
-| `CIRCUIT_COOLDOWN_MS` | same | `30000` | how long an open breaker fails fast before one trial call |
-| `MAX_INPUT_TOKENS` | same | — | input limit of the model |
-| `MAX_TOKENS`, `TEMPERATURE`, `TOP_P` | LLM | server default | sampling |
-| `DIM` | embedding | — | vector width; must match `index_meta` |
-| `SEND_DIMENSIONS` | embedding | `true` | send `dimensions` in the request; `false` for a server that rejects it |
-| `MAX_BATCH` | embedding | client default | texts per request |
-| `QUERY_TIMEOUT_MS` | embedding | `50` (max `5000`) | recall hot-path deadline for the query embedding; on expiry recall degrades to lexical with `embed_timeout` |
-| `QUERY_PREFIX`, `DOCUMENT_PREFIX` | embedding | — | text put before the input, spaces kept |
-| `PATH` | rerank | `/rerank` | route |
-| `FORMAT` | rerank | `cohere` | `cohere` or `tei` |
+| `TIMEOUT_MS` | All | Per client | Deadline of one call |
+| `MAX_RETRIES` | Chat, embedding | `0`, at most `5` | Retries for document embeddings and chat. Query embeddings are never retried. |
+| `RETRY_BACKOFF_MS` | Chat, embedding | `200` | Base of the exponential backoff, with jitter, capped at 5 seconds |
+| `CIRCUIT_FAILURES` | Chat, embedding | `5` | Consecutive retryable failures that open the circuit. `-1` turns it off. |
+| `CIRCUIT_COOLDOWN_MS` | Chat, embedding | `30000` | How long an open circuit fails fast before one trial call |
+| `MAX_INPUT_TOKENS` | Chat, embedding | Server default | Input limit of the model |
+| `MAX_TOKENS`, `TEMPERATURE`, `TOP_P` | Chat | Server default | Sampling |
+| `EXTRA_BODY` | Chat, embedding | None | A JSON object merged into every request body |
+| `DIM` | Embedding | None | Vector width. It must match the width recorded in the database. |
+| `SEND_DIMENSIONS` | Embedding | `true` | Whether to send `dimensions` in the request. Set `false` for a server that rejects it. |
+| `MAX_BATCH` | Embedding | Client default | Texts per request |
+| `QUERY_TIMEOUT_MS` | Embedding | `50`, at most `5000` | Deadline for the query embedding during recall. When it expires, recall answers with words and reports `embed_timeout`. |
+| `QUERY_PREFIX`, `DOCUMENT_PREFIX` | Embedding | None | Text placed before queries or documents. Spaces are kept. |
+| `FORMAT` | Embedding | `openai` | `openai`, or `batch`, which posts `{"texts","normalize"}` to `/embed-batch` |
+| `FORMAT` | Rerank | `cohere` | `cohere` or `tei`. Both use `/rerank` by default. |
+| `PATH` | Embedding, rerank | Per format | Route below the base URL |
 
 A malformed value, an unknown variable under one of these prefixes, a model
-without a base URL, or an old `ONEMEM_MODEL_*` name stops the server with an
-error that names the variable.
+without a base URL, or an old `ONEMEM_MODEL_*` name stops the server. The error
+names the variable.
 
-Then check what the process plane resolved:
+Check what the server resolved, with the keys masked:
 
 ```bash
 onemem models check
 ```
 
-It prints each capability with the key masked, warns when a base URL is not
-loopback (`content leaves this machine`), and probes every endpoint on the
-route that capability uses: `/embeddings` for embed, `/chat/completions` for
-LLM, the rerank route (`ONEMEM_RERANK_PATH`) for rerank. A chat-only or
-rerank-only server therefore passes its own probe.
+The command reports each endpoint and warns when a base URL is not on loopback,
+because content then leaves the machine. It probes each endpoint on the route
+that endpoint uses, so a chat-only or rerank-only server passes its own check.
 
-## Start a server
+## 2. Start a local server
+
+The scripts in `scripts/local-models/` start a local server in the foreground.
+They do not install a model and they do not download weights. Give the scripts
+the path of a model file you already have.
+
+**llama.cpp**, with chat and embeddings on separate ports:
 
 ```powershell
-# llama.cpp, chat and embeddings co-resident
-$env:ONEMEM_CHAT_GGUF  = "C:\models\Qwen3.5-4B-Instruct-UD-Q4_K_XL.gguf"
-$env:ONEMEM_EMBED_GGUF = "C:\models\Qwen3-Embedding-0.6B-Q8_0.gguf"
+$env:ONEMEM_CHAT_GGUF  = "<path to the chat model file>.gguf"
+$env:ONEMEM_EMBED_GGUF = "<path to the embedding model file>.gguf"
 .\scripts\local-models\start-llama-server.ps1
 ```
 
@@ -89,109 +94,54 @@ ONEMEM_CHAT_GGUF=/models/chat.gguf ONEMEM_EMBED_GGUF=/models/embed.gguf \
   ./scripts/local-models/start-llama-server.sh
 ```
 
-`start-unsloth.ps1` / `start-unsloth.sh` start `unsloth run` the same way
-(default port 8888, `ONEMEM_UNSLOTH_PORT` overrides); neither script installs
-Unsloth or downloads weights. Extra arguments are passed through to
-`unsloth run` (`-ExtraArgs` in PowerShell).
+**Unsloth** runs one model per process. Start it once for each model, each on
+its own port, with `ONEMEM_CHAT_MODEL` or `ONEMEM_EMBED_MODEL` and
+`ONEMEM_UNSLOTH_PORT`. Unsloth must be installed beforehand. Its bearer key is
+printed in its log, and that key goes in `ONEMEM_LLM_API_KEY_FILE`. Keep the log
+out of the repository.
 
-Measured on 2026-11-13 with llama.cpp b12209
-([reports/localmodel-spike-2026-11-13.md](reports/localmodel-spike-2026-11-13.md),
-[reports/phase-06-rerank-hot-path.md](reports/phase-06-rerank-hot-path.md)):
+Points to know before you choose a server:
 
-- `unsloth run` expects the model as `--model <file-or-repo>` (with
-  `--gguf-variant` for a repo), rejects it as a positional argument, and serves
-  one model per process. `start-unsloth.sh` and `.ps1` therefore take either
-  `ONEMEM_CHAT_MODEL` or `ONEMEM_EMBED_MODEL` and are run once per model, each
-  on its own `ONEMEM_UNSLOTH_PORT`.
-- Both scripts pass `--api-only --disable-tools`: without them `unsloth run`
-  serves its web UI and its server-side tools, and a one-line chat request
-  carried 1,961 prompt tokens instead of about 15.
-- Start one `unsloth run` at a time: a second instance started while the first
-  is still initialising fails with "Unsloth installation is modifying the
-  managed environment". Wait for the first to answer `/v1/models`.
-- `unsloth run` needs the bearer key it prints in its log
-  (`ONEMEM_LLM_API_KEY_FILE`); keep that log out of the repository.
-- **Do not put the query embedding behind `unsloth run`.** Its proxy adds about
-  60–100 ms per request: a single query embedding measured p50 74–86 ms and p95
-  110–137 ms through it, against p95 33 ms from the `llama-server` it wraps and
-  39–63 ms from a `llama-server --embedding` started directly. The recall
-  default `ONEMEM_EMBEDDING_QUERY_TIMEOUT_MS=50` stays: the direct server fits it,
-  and the proxy overhead is not a reason to wait longer on the hot path. For
-  embeddings run `llama-server --embedding` (for example `-ngl 99 -c 8192
-  -b 2048 -ub 2048 --parallel 4 --kv-unified`).
-- Rerank is not served by `unsloth run`; run `llama-server --reranking`
-  directly (for example `bge-reranker-v2-m3-Q8_0.gguf` with `-ngl 99 -c 8192
-  -ub 2048 -b 2048 --parallel 20 --kv-unified`) and point `ONEMEM_RERANK_*`
-  at it. `--parallel 20` gives one slot per
-  candidate of the default `top_in`; without `--kv-unified` the 8192-token
-  context is split into 512-token slots and longer pairs fail with HTTP 400.
-  A single document longer than `-ub` tokens fails the whole call with HTTP
-  500, which `retrieval.rerank.max_doc_chars` prevents.
+- Use `llama-server --embedding` for embeddings. The Unsloth proxy adds a noticeable delay to each request, and the query embedding has a short deadline during recall.
+- Run rerank with `llama-server --reranking` directly, and point `ONEMEM_RERANK_*` at it. Give it enough parallel slots for the number of candidates, and enough context for the longest candidate. `retrieval.rerank.max_doc_chars` in the policy keeps candidates short.
+- Start one Unsloth instance at a time. A second one started while the first is initializing fails.
 
-The start scripts run in the foreground, refuse a port that is already in use
-instead of picking another, and record the server's PID in
-`.onemem/local-models/<name>-<port>.pid` (gitignored; override with
-`ONEMEM_LOCAL_STATE_DIR`). `stop.ps1 -Name llama-server -Port 8081` (or
-`stop.sh --name llama-server --port 8081`) stops only that recorded process,
-and only while it still runs the recorded executable (PowerShell also checks
-its start time), so a listener these scripts did not start, or a recycled PID,
-is never killed. On Linux, macOS and PowerShell it asks the process to exit
-first and forces it only after `-TimeoutSeconds` / `--timeout` (default 10).
-Both stop scripts end the whole process tree: `unsloth run` serves through a
-Python process and a child `llama-server`, and stopping only the recorded parent
-would orphan them. The `.sh` scripts use `ps -o comm` on Linux and macOS; under
-Git Bash (MSYS) they read the command from `ps -p` and force the Windows process
-tree at once with `taskkill //T //F`, because these console processes ignore a
-polite stop, then wait up to `--timeout` for the recorded PID to disappear. `smoke.ps1` (or `smoke.sh`) checks `/v1/models`, one chat turn
-and one embedding, printing the vector width.
+The scripts run in the foreground and refuse a port that is already in use, instead of picking another one. They record the server's process id under `.onemem/local-models/`. Set `ONEMEM_LOCAL_STATE_DIR` to change that directory. `stop.ps1` and `stop.sh` stop only a process that the scripts recorded, and they stop the whole process tree.
 
-## Initialize the index
+`smoke.ps1` and `smoke.sh` check that `/v1/models` answers, that one chat turn works and that one embedding returns, and they print the vector width.
 
-The width recorded in `index_meta` is the contract between the model and the
-columns: `memory_facts`, `entities`, `skills` and `procedures` all store
-`vector(n)`. `embed init` writes that contract and bumps `index_version`, which
-invalidates C5 in one move. It also rebuilds the schema at the new
-width in one transaction: the four `embedding` columns, their HNSW indexes and
-the `v_active_facts` view (definition, options and grants are captured from the
-catalog and recreated). The width must be 1..2000, the pgvector HNSW limit. It
-refuses to run while a server holds the serve lock (a PostgreSQL
-advisory lock), because a live server caches the old
-width.
+## 3. Set up the vector index
+
+The vector width is a contract between the model and the database. Every vector
+column uses the same width, and the width is recorded in the index metadata. The
+commands below set it.
 
 ```bash
 onemem embed init --model Qwen3-Embedding-0.6B-Q8_0 --dim 1024
-onemem embed status     # model=… dim=… index_version=… facts=… missing=…
-onemem embed backfill   # drains the queue the worker also drains
+onemem embed status     # model, width, index version, counts
+onemem embed backfill   # embed the facts that have no vector yet
 ```
 
-Changing the model or width while vectors exist requires
-`--reset-embeddings --i-have-a-backup`: the command refuses to leave half the
-table in the old space, and the reset deletes every stored vector, so it also
-demands explicit confirmation that a backup exists. Run `embed backfill`
-afterwards to re-embed.
+- `embed init` changes the width of the vector columns and their indexes, in one transaction. It bumps the index version, which invalidates cached results. It refuses to run while a server is running on the same database.
+- The width must be between 1 and 2000.
+- Changing the model or the width while vectors exist needs `--reset-embeddings --i-have-a-backup`. The reset deletes every stored vector, so take a backup first. Then run `embed backfill`.
+- A fact without a vector is still found by word search. The server's background worker fills the vectors in, and a text that the model refuses waits longer before each retry.
 
-## Verify
+## 4. Verify
 
-Stub-backed tests always run:
+- Run `onemem models check` to confirm the configuration.
+- Run `scripts/local-models/smoke.sh` or `smoke.ps1` for a live check of a running model server.
+- Run `onemem embed status` and confirm that the width matches `DIM`.
+- Run one recall. If `no_embedding` is absent from `degraded` in the response, the query was embedded.
 
-```bash
-go test ./internal/adapter/modelclient/ ./internal/usecase/embedding/ ./internal/platform/config/
-```
+## 5. Limits and cost
 
-A real server is opt-in, because it needs weights and VRAM:
+- Model calls add latency to ingestion and recall. Recall calls the embedding model only for the query, and only within `QUERY_TIMEOUT_MS`.
+- Extraction and summaries use the chat model once per window of stored turns, subject to the daily token budgets in the policy.
+- Content sent to a hosted model leaves your infrastructure. Check the terms of the provider, and keep credentials in `API_KEY_FILE` or your secret store.
 
-```bash
-ONEMEM_LOCAL_EMBED_MODEL=Qwen3-Embedding-0.6B-Q8_0 make test-localmodel
-```
+## 6. Related
 
-The test asserts the endpoint answers, the vector width matches `--dim` and the
-vector is unit length after the client's own truncation and normalization.
-
-## What we measured here
-
-`docs/reports/localmodel-spike-2026-11-04.md` records the host we tried this on.
-The short version: the Unsloth **desktop** app is a UI backend, not an
-OpenAI-compatible endpoint (`/v1/*` answers 401, `/api/health` works), so the
-spike validated the client against `httptest` stubs instead of claiming a GPU
-measurement. Point the client at `unsloth run`, `llama-server` or Ollama before
-believing any latency number.
+- [configuration.md](configuration.md#28-model-endpoints): the policy blocks that use the models.
+- [operations.md](operations.md#74-embedding-index): index operations and recovery.
+- [api.md](api.md#3-post-v1recall-find-relevant-memory): the `degraded` codes that recall returns.

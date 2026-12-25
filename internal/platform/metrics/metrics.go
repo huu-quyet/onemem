@@ -1,6 +1,6 @@
 // Package metrics exposes Prometheus counters, gauges and histograms for the
 // hub. Every label value comes from a closed set, so request or memory content
-// can never become a label (security.md §10): a value outside the set is
+// can never become a label: a value outside the set is
 // recorded as "other". A nil *Metrics is a valid no-op, which keeps tests and
 // the default (metrics off) free of nil checks at every call site.
 package metrics
@@ -38,6 +38,7 @@ type Metrics struct {
 	modelErrors    *prometheus.CounterVec
 	modelTokens    *prometheus.CounterVec
 	modelFallbacks *prometheus.CounterVec
+	tracesDropped  prometheus.Counter
 }
 
 // New builds the hub collectors on a private registry.
@@ -78,9 +79,13 @@ func New() *Metrics {
 			Name: "onemem_model_heuristic_fallback_total",
 			Help: "Times a model-backed step fell back to its heuristic, by use.",
 		}, []string{"use"}),
+		tracesDropped: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "onemem_recall_traces_dropped_total",
+			Help: "Recall traces lost to a full queue or a failed write.",
+		}),
 	}
 	m.reg.MustRegister(m.recallDuration, m.eventsIngested, m.cacheHits, m.extractBacklog,
-		m.modelDuration, m.modelErrors, m.modelTokens, m.modelFallbacks)
+		m.modelDuration, m.modelErrors, m.modelTokens, m.modelFallbacks, m.tracesDropped)
 	return m
 }
 
@@ -114,6 +119,14 @@ func (m *Metrics) EventsIngested(result string, n int) {
 		return
 	}
 	m.eventsIngested.WithLabelValues(closed(ingestResults, result)).Add(float64(n))
+}
+
+// TracesDropped adds n recall traces that were not stored.
+func (m *Metrics) TracesDropped(n int) {
+	if m == nil || n <= 0 {
+		return
+	}
+	m.tracesDropped.Add(float64(n))
 }
 
 // CacheHit records a hit on a cache layer ("c2".."c6").

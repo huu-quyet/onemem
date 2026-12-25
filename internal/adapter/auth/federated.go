@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/huu-quyet/onemem/internal/domain"
 	"github.com/huu-quyet/onemem/internal/domain/identity"
 	"github.com/huu-quyet/onemem/internal/platform/config"
 )
@@ -28,7 +30,14 @@ type FederatedConfig struct {
 	// TenantRegex, when set, is the only shape of tenant external id that JIT
 	// may provision.
 	TenantRegex *regexp.Regexp
+	// GroupsClaim names the claim that lists the groups of the user. Empty
+	// ignores every such claim.
+	GroupsClaim string
 }
+
+// maxClaimGroups bounds the groups of one token. An identity provider that knows
+// more has to send the ones that matter here.
+const maxClaimGroups = 200
 
 type federatedAuth struct {
 	cfg  FederatedConfig
@@ -173,9 +182,13 @@ func (a *federatedAuth) Authenticate(ctx context.Context, r *http.Request) (Prin
 		return Principal{}, UserDisabled()
 	}
 
-	scopes := []string{"memory.read", "memory.write"}
-	if s, ok := claims["scope"].(string); ok && s != "" {
-		scopes = strings.Fields(s)
+	scopes, err := scopesOf(claims)
+	if err != nil {
+		return Principal{}, err
+	}
+	groups, err := groupsOf(claims, a.cfg.GroupsClaim)
+	if err != nil {
+		return Principal{}, err
 	}
 	tokenID := ""
 	if jti, ok := claims["jti"].(string); ok {
@@ -187,7 +200,63 @@ func (a *federatedAuth) Authenticate(ctx context.Context, r *http.Request) (Prin
 		Scopes:   scopes,
 		Mode:     config.ModeFederated,
 		TokenID:  tokenID,
+		Groups:   groups,
 	}, nil
+}
+
+// groupsOf reads the groups claim: one group as a string, or a list of them. A
+// name that cannot be a group ref, such as one with a space, is left out and gives
+// no access; splitting it would name other groups.
+func groupsOf(claims jwt.MapClaims, name string) (domain.GroupRefs, error) {
+	raw, ok := claims[name]
+	if name == "" || !ok || raw == nil {
+		return "", nil
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		items = []any{raw}
+	}
+	var refs []string
+	for _, item := range items {
+		ref, ok := item.(string)
+		if !ok {
+			return "", Unauthenticated("invalid groups claim")
+		}
+		if domain.ValidExternalRef(ref) {
+			refs = append(refs, ref)
+		}
+	}
+	if len(refs) > maxClaimGroups {
+		return "", Unauthenticated("too many groups in the token")
+	}
+	return domain.NewGroupRefs(refs)
+}
+
+// scopesOf reads the scope claim, a space-separated string (RFC 8693) or a list.
+// Only a token without the claim gets the default: an empty or unreadable claim
+// must not widen what the issuer granted. memory.admin is for operators at the
+// CLI, so an issuer cannot hand it out.
+func scopesOf(claims jwt.MapClaims) ([]string, error) {
+	raw, ok := claims["scope"]
+	if !ok || raw == nil {
+		return []string{"memory.read", "memory.write"}, nil
+	}
+	var scopes []string
+	switch v := raw.(type) {
+	case string:
+		scopes = strings.Fields(v)
+	case []any:
+		for _, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return nil, Unauthenticated("invalid scope claim")
+			}
+			scopes = append(scopes, strings.Fields(s)...)
+		}
+	default:
+		return nil, Unauthenticated("invalid scope claim")
+	}
+	return slices.DeleteFunc(scopes, func(s string) bool { return s == "memory.admin" }), nil
 }
 
 func (a *federatedAuth) jit(ctx context.Context, issuer, tenantExt, sub string) (string, string, error) {

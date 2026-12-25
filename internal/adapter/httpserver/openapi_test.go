@@ -73,13 +73,13 @@ var httpMethods = map[string]bool{
 func specRoutes(t *testing.T) (map[string]bool, map[string]map[string]any) {
 	t.Helper()
 
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "openapi.yaml"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "api", "openapi.yaml"))
 	if err != nil {
-		t.Fatalf("read docs/openapi.yaml: %v", err)
+		t.Fatalf("read api/openapi.yaml: %v", err)
 	}
 	var doc openAPIDoc
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("parse docs/openapi.yaml: %v", err)
+		t.Fatalf("parse api/openapi.yaml: %v", err)
 	}
 	if !strings.HasPrefix(doc.OpenAPI, "3.1") {
 		t.Fatalf("openapi version = %q, want 3.1.x", doc.OpenAPI)
@@ -121,7 +121,7 @@ func TestOpenAPIMatchesServedRoutes(t *testing.T) {
 
 	for _, route := range sortedKeys(served) {
 		if !documented[route] {
-			t.Errorf("%s is served but missing from docs/openapi.yaml", route)
+			t.Errorf("%s is served but missing from api/openapi.yaml", route)
 		}
 	}
 	for _, route := range sortedKeys(documented) {
@@ -136,7 +136,7 @@ func TestOpenAPIMatchesServedRoutes(t *testing.T) {
 func TestOpenAPIOperationsAreComplete(t *testing.T) {
 	_, operations := specRoutes(t)
 	if len(operations) == 0 {
-		t.Fatal("no operations parsed from docs/openapi.yaml")
+		t.Fatal("no operations parsed from api/openapi.yaml")
 	}
 
 	seen := make(map[string]string)

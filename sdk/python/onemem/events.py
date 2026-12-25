@@ -119,6 +119,14 @@ def note(session_id: str, content: str, *, tags: Sequence[str] | None = None, **
     return Event(kind=KIND_NOTE, session_id=session_id, content=content, note=Note(tags=list(tags or [])), **kwargs)
 
 
+def lesson(session_id: str, statement: str, *, mistake: str = "", guard: str = "", **kwargs: Any) -> Event:
+    """A note about something that went wrong and what prevents it next time."""
+    if not (mistake.strip() or guard.strip()):
+        raise ValueError("onemem: a lesson requires a mistake or a guard")
+    extra = {**kwargs.pop("extra", {}), "x-exp.lesson": {"mistake": mistake, "guard": guard}}
+    return note(session_id, statement, extra=extra, **kwargs)
+
+
 def decision(
     session_id: str,
     statement: str,

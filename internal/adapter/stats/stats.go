@@ -1,4 +1,4 @@
-// Package stats reads the counters `onemem stats` prints (operations §7.3).
+// Package stats reads the counters `onemem stats` prints.
 // It reads the database directly and never returns memory content.
 package stats
 

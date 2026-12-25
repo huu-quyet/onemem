@@ -32,17 +32,22 @@ type HTTPRerankerOptions struct {
 	Path    string
 	Model   string
 	APIKey  string
-	Timeout time.Duration
-	Format  string
+	// AuthHeader and Headers mean the same as in Settings.
+	AuthHeader string
+	Headers    map[string]string
+	Timeout    time.Duration
+	Format     string
 }
 
 // HTTPReranker scores documents against a query over one HTTP call.
 type HTTPReranker struct {
-	endpoint string
-	model    string
-	apiKey   string
-	format   RerankFormat
-	http     *http.Client
+	endpoint   string
+	model      string
+	apiKey     string
+	authHeader string
+	headers    map[string]string
+	format     RerankFormat
+	http       *http.Client
 }
 
 // NewHTTPReranker builds a reranker. An empty path means /rerank and an empty
@@ -64,11 +69,13 @@ func NewHTTPReranker(o HTTPRerankerOptions) *HTTPReranker {
 		format = RerankFormatCohere
 	}
 	return &HTTPReranker{
-		endpoint: strings.TrimRight(o.BaseURL, "/") + path,
-		model:    o.Model,
-		apiKey:   o.APIKey,
-		format:   format,
-		http:     &http.Client{Timeout: timeout},
+		endpoint:   strings.TrimRight(o.BaseURL, "/") + path,
+		model:      o.Model,
+		apiKey:     o.APIKey,
+		authHeader: o.AuthHeader,
+		headers:    o.Headers,
+		format:     format,
+		http:       &http.Client{Timeout: timeout, CheckRedirect: refuseOtherHost},
 	}
 }
 
@@ -108,10 +115,7 @@ func (h *HTTPReranker) Rerank(ctx context.Context, query string, docs []string) 
 	if err != nil {
 		return nil, fmt.Errorf("rerank: build request: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if h.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+h.apiKey)
-	}
+	setHeaders(req, h.apiKey, h.authHeader, h.headers)
 	resp, err := h.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("rerank: %w", err)
