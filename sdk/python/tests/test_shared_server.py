@@ -6,6 +6,7 @@ import asyncio
 import gc
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -220,7 +221,12 @@ def test_the_server_can_use_a_login_that_does_not_own_the_schema(options):
 
 def test_clients_follow_a_server_that_was_started_again(options, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    with OneMem(users=True, **{**options, "data_dir": "relative"}) as memory:
+    with OneMem(policy={"extract": {"auto_accept": True}}, users=True, **{**options, "data_dir": "first"}) as memory:
+        shutil.copy(memory.policy_path, "policy.json")
+    binary = "server" + Path(options["binary"]).suffix
+    shutil.copy2(options["binary"], binary)
+    paths = {"data_dir": "relative", "policy": "policy.json", "binary": binary}
+    with OneMem(users=True, **{**options, **paths}) as memory:
         alice = memory.for_user(f"frank-{RUN}")
         alice.retain("before the crash")
         old = memory._address.read()
