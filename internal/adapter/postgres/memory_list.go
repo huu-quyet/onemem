@@ -63,8 +63,10 @@ func (s *Store) ListMemories(ctx context.Context, scope domain.Scope, q domain.M
 	}
 	switch {
 	case q.Status == "" || q.Kind == domain.ListLessons:
+	case q.Kind == domain.ListFacts && q.Status == "current":
+		query += " AND m.valid_to IS NULL AND m.tx_to IS NULL"
 	case q.Kind == domain.ListFacts:
-		add("(m.valid_to IS NULL AND m.tx_to IS NULL) = ($%d::text = 'current')", q.Status)
+		query += " AND (m.valid_to IS NOT NULL OR m.tx_to IS NOT NULL)"
 	default:
 		add("m.status = $%d", q.Status)
 	}

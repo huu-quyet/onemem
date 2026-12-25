@@ -1,23 +1,40 @@
 package httpserver
 
 import (
+	"context"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/url"
 	"path"
 	"strings"
 
+	"github.com/huu-quyet/onemem/internal/adapter/auth"
 	"github.com/huu-quyet/onemem/internal/adapter/webui"
 	"github.com/huu-quyet/onemem/internal/platform/config"
 )
 
 const (
-	uiCookie = "onemem_ui"
 	// What memory holds was written by anybody. The page runs only its own files and
 	// talks only to this server, so stored text cannot act.
 	uiPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; " +
 		"connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
+
+type uiRequest struct{}
+
+// fromUI tells a request of the web interface. It must not create the user that somebody
+// typed: the interface only reads.
+func fromUI(ctx context.Context) bool { return ctx.Value(uiRequest{}) != nil }
+
+// uiCookie names the cookie by port, because browsers send a cookie to every port of a
+// host and two servers on one machine would sign each other out.
+func uiCookie(r *http.Request) string {
+	if u, err := url.Parse("//" + r.Host); err == nil && u.Port() != "" {
+		return "onemem_ui_" + u.Port()
+	}
+	return "onemem_ui"
+}
 
 // uiHandler serves the web interface under /ui/. The browser signs in with a token
 // once and then holds a session cookie. api answers with the rights of that token, and
@@ -68,7 +85,7 @@ func (s *Server) uiSessionOf(r *http.Request) (uiSession, bool) {
 	if !s.uiNeedsToken() {
 		return uiSession{}, true
 	}
-	c, err := r.Cookie(uiCookie)
+	c, err := r.Cookie(uiCookie(r))
 	if err != nil {
 		return uiSession{}, false
 	}
@@ -77,12 +94,32 @@ func (s *Server) uiSessionOf(r *http.Request) (uiSession, bool) {
 
 func (s *Server) handleUISession(w http.ResponseWriter, r *http.Request) {
 	session, ok := s.uiSessionOf(r)
+	if ok && s.uiNeedsToken() && s.uiRefused(r, session) {
+		s.endUISession(w, r)
+		session, ok = uiSession{}, false
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"signed_in": ok, "needs_token": s.uiNeedsToken(), "user": session.user, "version": s.version,
 	})
 }
 
+// uiRefused tells a session whose token expired or was revoked, or whose user was disabled.
+// A server that cannot tell now has not refused it.
+func (s *Server) uiRefused(r *http.Request, session uiSession) bool {
+	in := asUISession(r, session, r.URL.Path)
+	p, err := s.auth.Authenticate(in.Context(), in)
+	if err == nil {
+		_, err = s.delegate(in, p)
+	}
+	var refused *auth.Error
+	return errors.As(err, &refused) && (refused.Status == http.StatusUnauthorized || refused.Status == http.StatusForbidden)
+}
+
 func (s *Server) handleUISignIn(w http.ResponseWriter, r *http.Request) {
+	if !s.uiNeedsToken() {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "this server needs no sign-in")
+		return
+	}
 	var req struct {
 		Token string `json:"token"`
 		User  string `json:"user"`
@@ -95,33 +132,36 @@ func (s *Server) handleUISignIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "token is required")
 		return
 	}
-	checked := false
-	s.authenticate(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { checked = true })).ServeHTTP(w, asUISession(r, session, r.URL.Path))
-	if !checked {
+	s.authenticate(http.HandlerFunc(func(_ http.ResponseWriter, in *http.Request) {
+		p, _ := auth.FromContext(in.Context())
+		session.owner = p.TenantID + "/" + p.UserID
+	})).ServeHTTP(w, asUISession(r, session, r.URL.Path))
+	if session.owner == "" {
 		return // authenticate has answered
 	}
-	key := s.uiSessions.add(session.token, session.user)
-	if key == "" {
-		writeError(w, r, http.StatusServiceUnavailable, "unavailable", "too many people are signed in")
-		return
-	}
+	key := s.uiSessions.add(session)
 	http.SetCookie(w, uiSessionCookie(r, key, int(uiSessionAge.Seconds())))
 	writeJSON(w, http.StatusOK, map[string]any{"signed_in": true})
 }
 
 func (s *Server) handleUISignOut(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(uiCookie); err == nil {
-		s.uiSessions.remove(c.Value)
-	}
-	http.SetCookie(w, uiSessionCookie(r, "", -1))
+	s.endUISession(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) endUISession(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(uiCookie(r)); err == nil {
+		s.uiSessions.remove(c.Value)
+	}
+	http.SetCookie(w, uiSessionCookie(r, "", -1))
+}
+
 func uiSessionCookie(r *http.Request, value string, maxAge int) *http.Cookie {
+	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
 	return &http.Cookie{
-		Name: uiCookie, Value: value, Path: "/ui/", MaxAge: maxAge, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+		Name: uiCookie(r), Value: value, Path: "/ui/", MaxAge: maxAge, HttpOnly: true, SameSite: http.SameSiteStrictMode,
 		// A proxy that ends TLS says so here. A forged value only hides the cookie.
-		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+		Secure: r.TLS != nil || strings.EqualFold(strings.TrimSpace(proto), "https"),
 	}
 }
 
@@ -144,7 +184,7 @@ func (s *Server) uiAPI(api http.Handler) http.Handler {
 
 // asUISession is the request with the identity of the session and with no other.
 func asUISession(r *http.Request, session uiSession, target string) *http.Request {
-	in := r.Clone(r.Context())
+	in := r.Clone(context.WithValue(r.Context(), uiRequest{}, true))
 	in.URL.Path, in.URL.RawPath = target, ""
 	for _, name := range []string{"Authorization", "Cookie", userHeader, groupsHeader} {
 		in.Header.Del(name)

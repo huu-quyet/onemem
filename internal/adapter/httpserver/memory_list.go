@@ -5,12 +5,16 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/huu-quyet/onemem/internal/adapter/auth"
 	"github.com/huu-quyet/onemem/internal/domain"
 )
 
-const maxListedIDs = 200
+const (
+	maxListedIDs = 200
+	maxListText  = 500
+)
 
 // memoryStatuses are the values of status by kind. Lessons have none.
 var memoryStatuses = map[string][]string{
@@ -73,6 +77,12 @@ func (s *Server) handleListMemories(w http.ResponseWriter, r *http.Request) {
 	if q.SessionID != "" && !domain.IsUUID(q.SessionID) {
 		invalid("session_id must be a UUID")
 		return
+	}
+	for _, text := range []string{q.Text, q.TurnID} {
+		if len(text) > maxListText || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+			invalid("q and turn_id must be text of at most 500 bytes")
+			return
+		}
 	}
 	if q.TurnID != "" && q.SessionID == "" {
 		invalid("turn_id needs session_id")

@@ -8,10 +8,10 @@ type Event = Record<string, unknown>
 // A user of this run alone, so the database may hold earlier runs.
 const user = `reader-${randomUUID()}`
 
-async function api(path: string, body: unknown) {
+async function api(path: string, body: unknown, as = user) {
   const res = await fetch(`${baseURL}/v1/${path}`, {
     method: 'POST', body: JSON.stringify(body),
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.UI_TEST_TOKEN}`, 'X-OneMem-User': user },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.UI_TEST_TOKEN}`, 'X-OneMem-User': as },
   })
   const text = await res.text()
   expect(res.ok, `${path}: ${res.status} ${text}`).toBe(true)
@@ -47,11 +47,13 @@ const accessible = async (page: Page) =>
   expect((await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()).violations).toEqual([])
 
 let problems: string[]
+// A user exists once something was asked or stored for them.
+test.beforeAll(() => api('recall', { query: 'anything' }))
 test.beforeEach(({ page }) => {
   problems = []
   page.on('pageerror', (e) => problems.push(e.message))
   // The browser reports what the content security policy blocked as an error too.
-  page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('401')) problems.push(m.text()) })
+  page.on('console', (m) => { if (m.type() === 'error' && !/status of 40[13]/.test(m.text())) problems.push(m.text()) })
 })
 test.afterEach(() => expect(problems).toEqual([]))
 
@@ -72,6 +74,11 @@ test('signs in with a token that never stays in the browser', async ({ page, con
   expect(cookie).toMatchObject({ httpOnly: true, sameSite: 'Strict', path: '/ui/' })
   expect(cookie.value).not.toContain(token)
   expect(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie]))).not.toContain(token)
+
+  // The server forgets the session, as when a token is revoked: the page notices by itself.
+  await context.clearCookies()
+  await expect(page.getByRole('heading', { name: 'Sign in to OneMem' })).toBeVisible({ timeout: 15_000 })
+  await open(page, '/ui/')
 
   await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page.getByLabel('Token', { exact: true })).toBeVisible()
@@ -117,6 +124,7 @@ test('goes from an agent to a session, a turn, its events and what was remembere
   await expect(page.getByText(`Lan owns ${word}`)).toBeVisible()
   await accessible(page)
   await page.getByRole('button', { name: 'Sign out' }).click()
+  await api('recall', { query: word }, 'somebody-else')
   await open(page, `/ui/memory?q=${word}`, 'somebody-else')
   await expect(page.getByText('Nothing matches.')).toBeVisible()
   await page.goto(`/ui/sessions/${session}`)

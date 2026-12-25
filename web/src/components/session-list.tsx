@@ -38,6 +38,7 @@ export function SessionList({ agent, first }: { agent?: string; first?: number }
           ))}
         </ul>
       </Card>
+      {list.error && <Failure error={list.error} retry={list.refetch} />}
       {!first && list.hasNextPage && (
         <Button disabled={list.isFetchingNextPage} onClick={() => list.fetchNextPage()}>Show older</Button>
       )}

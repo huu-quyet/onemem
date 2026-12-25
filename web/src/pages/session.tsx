@@ -32,7 +32,7 @@ export function SessionPage() {
           <h2 className="font-semibold">Turns and runs</h2>
           {runs.error && !runs.data ? <Failure error={runs.error} retry={runs.refetch} />
             : !runs.data ? <Loading />
-            : <Turns session={sessionId} runs={runs.data} selected={turn} tab={tab} />}
+            : <>{runs.error && <Failure error={runs.error} retry={runs.refetch} />}<Turns session={sessionId} runs={runs.data} selected={turn} tab={tab} /></>}
         </nav>
         <Tabs value={tab} onValueChange={(next) => navigate({ to: '/sessions/$sessionId', params: { sessionId }, search: { turn, tab: next } })}>
           <TabsList aria-label={turn ? `Turn ${turn}` : 'Whole session'}>

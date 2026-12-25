@@ -19,6 +19,7 @@ export function OverviewPage() {
   return (
     <>
       <h1 className="text-xl font-semibold">Overview</h1>
+      {error && <Failure error={error} retry={refetch} />}
       <ul className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {tiles.map(([name, count, kind, status]) => (
           <li key={name}>

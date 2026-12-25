@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet } from '@tanstack/react-router'
+import { useState } from 'react'
 import { Failure, Loading } from '@/components/states'
 import { Button } from '@/components/ui/button'
 import { getUiSession, signOut } from '@/lib/api'
@@ -9,13 +10,20 @@ const pages = [['/', 'Overview'], ['/sessions', 'Sessions'], ['/memory', 'Memory
 
 export function Layout() {
   const client = useQueryClient()
+  const [leaving, setLeaving] = useState<Error | null>(null)
   const { data, error, refetch } = useQuery({ queryKey: ['ui-session'], queryFn: getUiSession, staleTime: 60_000 })
   if (error && !data) return <Failure error={error} retry={refetch} />
   if (!data) return <Loading />
   if (!data.signed_in) return <SignIn />
 
   async function leave() {
-    await signOut()
+    setLeaving(null)
+    try {
+      await signOut()
+    } catch (cause) {
+      setLeaving(cause as Error)
+      return
+    }
     client.clear()
     await refetch()
   }
@@ -38,6 +46,7 @@ export function Layout() {
           {data.needs_token && <Button onClick={leave}>Sign out</Button>}
         </div>
       </header>
+      {leaving && <Failure error={leaving} retry={leave} />}
       <main id="main" tabIndex={-1} className="space-y-6 outline-none"><Outlet /></main>
     </div>
   )

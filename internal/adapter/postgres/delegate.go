@@ -14,7 +14,7 @@ import (
 // DelegatedUser resolves the user a service principal acts for, creating it on
 // first use. Both live in the tenant of the service's own credential. A service
 // may not act as another service.
-func (s *Store) DelegatedUser(ctx context.Context, tenantID, serviceID, ref string) (string, error) {
+func (s *Store) DelegatedUser(ctx context.Context, tenantID, serviceID, ref string, create bool) (string, error) {
 	var userID string
 	err := s.withTenant(ctx, domain.Scope{TenantID: tenantID, UserID: serviceID}, func(tx pgx.Tx) error {
 		var isService bool
@@ -35,6 +35,9 @@ func (s *Store) DelegatedUser(ctx context.Context, tenantID, serviceID, ref stri
 		}
 		disabled, service, err := find()
 		if errors.Is(err, pgx.ErrNoRows) {
+			if !create {
+				return identity.ErrUnknownUser
+			}
 			tag, insertErr := tx.Exec(ctx, `
 				INSERT INTO onemem.users (id, tenant_id, external_ref, display_name) VALUES ($1, $2, $3, $3)
 				ON CONFLICT (tenant_id, external_ref) WHERE external_ref IS NOT NULL DO NOTHING`,

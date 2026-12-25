@@ -154,9 +154,10 @@ lessons and candidates written from them. It only reads. Your own build has it a
 `make build-ui`, which needs Node 22.12 or later and pnpm.
 
 - An embedded server without a token shows the memory of its one user straight away.
-- Every other server asks for a token and shows what that token may read. For an application's token, name the user as well. The server keeps the token in memory and gives the browser a cookie that lasts 12 hours. A restart signs everybody out.
+- Every other server asks for a token and shows what that token may read. For an application's token, name the user as well; the user must already have something stored. The server keeps the token in memory and gives the browser a cookie that lasts 12 hours, or until the token expires or is revoked. A user can have 10 sessions; the oldest makes room. A restart signs everybody out.
 - A person sees their own memory. There is no view of somebody else's.
 - Behind a proxy, serve it over HTTPS and pass on the original `Host` and `X-Forwarded-Proto`. The interface refuses requests whose `Origin` is another host.
+- Browsers send cookies to every port of a host. Do not run it on a host name that you share with programs you do not trust.
 - With several server processes, send a browser to the same one each time.
 - `ONEMEM_UI=false` turns it off.
 

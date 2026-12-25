@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Empty, Failure, Loading } from '@/components/states'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
-import { listMemories, listRecalls, type MemoryKind, type RecallTrace } from '@/lib/api'
+import { listMemories, listRecalls, newestRecalls, type MemoryKind, type RecallTrace } from '@/lib/api'
 import { formatTime } from '@/lib/utils'
 
 const listed: MemoryKind[] = ['fact', 'decision', 'lesson']
@@ -14,7 +14,7 @@ async function recallsWithText(session: string, turn: string | undefined, signal
   await Promise.all(listed.map(async (kind) => {
     const ids = [...new Set(recalls.flatMap((r) => r.items.filter((i) => i.kind === kind).map((i) => i.id)))].slice(0, 200)
     if (!ids.length) return
-    const { memories } = await listMemories({ kind, ids: ids.join(',') }, signal)
+    const { memories } = await listMemories({ kind, ids: ids.join(','), limit: 200 }, signal)
     for (const m of memories) text.set(m.id, m.content)
   }))
   return { recalls, text }
@@ -28,11 +28,23 @@ export function RecallList({ session, turn }: { session: string; turn?: string }
   if (!data) return <Loading />
   if (!data.recalls.length) return <Empty>No recall was recorded here.</Empty>
   return (
-    <ul className="space-y-3">
-      {data.recalls.map((r) => <li key={r.trace_id}><Recall trace={r} text={data.text} /></li>)}
-    </ul>
+    <div className="space-y-3">
+      {error && <Failure error={error} retry={refetch} />}
+      <ul className="space-y-3">
+        {data.recalls.map((r) => <li key={r.trace_id}><Recall trace={r} text={data.text} /></li>)}
+      </ul>
+      {data.recalls.length === newestRecalls && <p className="text-xs text-muted">The newest {newestRecalls} recalls.</p>}
+    </div>
   )
 }
+
+/** A trace names more kinds than can be listed, and what was forgotten since has no text. */
+const Unread = ({ kind, id }: { kind: string; id: string }) => (
+  <span className="text-muted">
+    {kind === 'event' ? 'A message from an earlier turn' : listed.some((k) => k === kind) ? 'No longer stored' : 'Text not shown here'}{' '}
+    <span className="font-mono text-xs">{id}</span>
+  </span>
+)
 
 function Recall({ trace, text }: { trace: RecallTrace; text: Map<string, string> }) {
   return (
@@ -49,7 +61,7 @@ function Recall({ trace, text }: { trace: RecallTrace; text: Map<string, string>
           {trace.items.map((item) => (
             <li key={`${item.kind}-${item.id}`} className="flex gap-2">
               <Badge className="self-start">{item.kind}</Badge>
-              <span className="min-w-0 break-words">{text.get(item.id) ?? <span className="font-mono text-xs text-muted">{item.id}</span>}</span>
+              <span className="min-w-0 break-words">{text.get(item.id) ?? <Unread kind={item.kind} id={item.id} />}</span>
             </li>
           ))}
         </ol>

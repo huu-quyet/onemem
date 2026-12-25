@@ -8,14 +8,18 @@ import (
 )
 
 const (
-	uiSessionAge  = 12 * time.Hour
-	maxUISessions = 1000
+	uiSessionAge = 12 * time.Hour
+	// The oldest session makes room, first among those of the same user, so nobody can
+	// keep the others out.
+	maxUserUISessions = 10
+	maxUISessions     = 10_000
 )
 
 // uiSession is what a browser that signed in may do: exactly what its token may.
 type uiSession struct {
 	token   string
 	user    string
+	owner   string // the tenant and user it reads as
 	expires time.Time
 }
 
@@ -31,23 +35,37 @@ func newUISessions(now func() time.Time) *uiSessions {
 	return &uiSessions{now: now, byKey: map[string]uiSession{}}
 }
 
-// add returns "" when too many sessions are open.
-func (u *uiSessions) add(token, user string) string {
+func (u *uiSessions) add(session uiSession) string {
 	raw := make([]byte, 32)
 	_, _ = rand.Read(raw) // never fails since Go 1.24
 	key := base64.RawURLEncoding.EncodeToString(raw)
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	now := u.now()
+	own, oldest, oldestOwn := 0, "", ""
+	older := func(k, than string) bool { return than == "" || u.byKey[k].expires.Before(u.byKey[than].expires) }
 	for k, s := range u.byKey {
 		if !now.Before(s.expires) {
 			delete(u.byKey, k)
+			continue
+		}
+		if older(k, oldest) {
+			oldest = k
+		}
+		if s.owner == session.owner {
+			own++
+			if older(k, oldestOwn) {
+				oldestOwn = k
+			}
 		}
 	}
-	if len(u.byKey) >= maxUISessions {
-		return ""
+	if own >= maxUserUISessions {
+		delete(u.byKey, oldestOwn)
+	} else if len(u.byKey) >= maxUISessions {
+		delete(u.byKey, oldest)
 	}
-	u.byKey[key] = uiSession{token: token, user: user, expires: now.Add(uiSessionAge)}
+	session.expires = now.Add(uiSessionAge)
+	u.byKey[key] = session
 	return key
 }
 

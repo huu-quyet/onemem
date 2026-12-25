@@ -93,7 +93,19 @@ func TestUISessionReadsWithTheRightsOfItsToken(t *testing.T) {
 	if res, _ := uiCall(t, "GET", ts.URL+"/ui/api/overview", "", nil, session); res.StatusCode != http.StatusUnauthorized {
 		t.Errorf("a revoked token still reads: %d", res.StatusCode)
 	}
+	if res, body := uiCall(t, "GET", ts.URL+"/ui/session", "", nil, session); !strings.Contains(body, `"signed_in":false`) || len(res.Cookies()) != 1 || res.Cookies()[0].MaxAge >= 0 {
+		t.Errorf("a revoked token is still signed in: %s", body)
+	}
 	tokens.token = "good"
+	if res, _ := uiCall(t, "GET", ts.URL+"/ui/api/overview", "", nil, session); res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("the ended session came back: %d", res.StatusCode)
+	}
+	res, _ = uiCall(t, "POST", ts.URL+"/ui/session", `{"token":"good"}`, map[string]string{"X-Forwarded-Proto": "HTTPS, http"})
+	session = res.Cookies()[0]
+	if !session.Secure {
+		t.Error("the cookie is not Secure behind HTTPS")
+	}
+	session.Secure = false
 
 	srv.uiSessions.now = func() time.Time { return time.Now().Add(uiSessionAge + time.Minute) }
 	if res, _ := uiCall(t, "GET", ts.URL+"/ui/api/overview", "", nil, session); res.StatusCode != http.StatusUnauthorized {
@@ -178,6 +190,8 @@ func TestListMemoriesChecksItsQuery(t *testing.T) {
 		"ids=not-an-id":                 400,
 		"session_id=x":                  400,
 		"turn_id=t1":                    400,
+		"q=%00":                         400,
+		"q=%ff":                         400,
 		"cursor=zzz":                    400,
 		"session_id=" + claudeSession:   200,
 		"kind=candidate&q=%25&ids=" + claudeSession: 200,
@@ -192,4 +206,44 @@ func newRecorder(h http.Handler, method, path string) *httptest.ResponseRecorder
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest(method, path, nil))
 	return w
+}
+
+func TestUISessionsMakeRoomForOthers(t *testing.T) {
+	now := time.Now()
+	sessions := newUISessions(func() time.Time { return now })
+	alice := sessions.add(uiSession{owner: "alice"})
+	var bob []string
+	for range maxUserUISessions + 5 {
+		now = now.Add(time.Second)
+		bob = append(bob, sessions.add(uiSession{owner: "bob"}))
+	}
+	if _, ok := sessions.get(alice); !ok {
+		t.Error("the sessions of one user pushed out another's")
+	}
+	for i, key := range bob {
+		if _, ok := sessions.get(key); ok != (i >= 5) {
+			t.Errorf("session %d of bob: open %v", i, ok)
+		}
+	}
+}
+
+func TestUISignInDoesNotCreateAUser(t *testing.T) {
+	ts, _ := newTestServerAt(t, cache.NewNop(), 0, func(s *Server) {
+		a, err := auth.EmbeddedService(context.Background(), s.store.(auth.ServiceDirectory), "local", strings.Repeat("k", 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.auth, s.cfg.EmbeddedToken = a, strings.Repeat("k", 32)
+	})
+	signIn := func() int {
+		res, _ := uiCall(t, "POST", ts.URL+"/ui/session", `{"token":"`+strings.Repeat("k", 32)+`","user":"alise"}`, nil)
+		return res.StatusCode
+	}
+	if got := signIn(); got != http.StatusForbidden {
+		t.Errorf("an unknown user signs in: %d", got)
+	}
+	uiCall(t, "GET", ts.URL+"/v1/overview", "", map[string]string{"Authorization": "Bearer " + strings.Repeat("k", 32), userHeader: "alise"})
+	if got := signIn(); got != http.StatusOK {
+		t.Errorf("a known user: %d", got)
+	}
 }

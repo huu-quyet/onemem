@@ -13,13 +13,14 @@ export function MemoryList({ filter, empty }: { filter: MemoryFilter; empty: Rea
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.next_cursor,
   })
-  if (list.error) return <Failure error={list.error} retry={list.refetch} />
+  if (list.error && !list.data) return <Failure error={list.error} retry={list.refetch} />
   if (!list.data) return <Loading />
   const memories = list.data.pages.flatMap((p) => p.memories)
   if (!memories.length) return <Empty>{empty}</Empty>
   return (
     <div className="space-y-3">
       <Card><ul className="divide-y divide-line">{memories.map((m) => <MemoryItem key={m.id} memory={m} />)}</ul></Card>
+      {list.error && <Failure error={list.error} retry={list.refetch} />}
       {list.hasNextPage && <Button disabled={list.isFetchingNextPage} onClick={() => list.fetchNextPage()}>Show older</Button>}
     </div>
   )

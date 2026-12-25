@@ -20,7 +20,7 @@ type Store interface {
 	memory.EpisodeStore
 	export.Store
 	scimDirectory
-	DelegatedUser(ctx context.Context, tenantID, serviceID, ref string) (string, error)
+	DelegatedUser(ctx context.Context, tenantID, serviceID, ref string, create bool) (string, error)
 
 	Ping(ctx context.Context) error
 	SchemaVersion(ctx context.Context) (int, error)

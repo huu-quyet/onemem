@@ -31,6 +31,11 @@ export class ApiError extends Error {
   }
 }
 
+let onRefused = () => {}
+
+/** Called when the server refuses this session, so that the page can ask it who is signed in. */
+export const whenRefused = (call: () => void) => { onRefused = call }
+
 type Params = Record<string, string | number | undefined>
 
 function withParams(path: string, params: Params = {}) {
@@ -51,6 +56,7 @@ async function send<T>(url: string, init?: RequestInit): Promise<T> {
     throw new ApiError(0, 'The server does not answer.')
   }
   if (!res.ok) {
+    if (res.status === 401 || res.status === 403) onRefused()
     const body = await res.json().catch(() => null)
     throw new ApiError(res.status, body?.error?.message ?? `The server answered ${res.status}.`)
   }
@@ -95,14 +101,17 @@ export interface MemoryFilter {
   session_id?: string
   turn_id?: string
   ids?: string
+  limit?: number
   cursor?: string
 }
 
 export const listMemories = (params: MemoryFilter, signal?: AbortSignal) =>
   read<{ memories: StoredMemory[]; next_cursor?: string }>('memories', { ...params }, signal)
 
+export const newestRecalls = 20
+
 export const listRecalls = (params: { session_id: string; turn_id?: string }, signal?: AbortSignal) =>
-  read<{ recalls: RecallTrace[] }>('recalls', { ...params, limit: 20 }, signal)
+  read<{ recalls: RecallTrace[] }>('recalls', { ...params, limit: newestRecalls }, signal)
 
 export const explore = (about: string, signal?: AbortSignal) =>
   post<{ facts: LinkedFact[] }>('/ui/api/explore', { about, depth: 2, limit: 20 }, signal)
