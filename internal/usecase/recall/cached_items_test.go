@@ -210,6 +210,39 @@ func (c *flakyChatter) Chat(context.Context, llm.ChatRequest) (llm.ChatResponse,
 	return llm.ChatResponse{Text: "green tea"}, nil
 }
 
+type countingModel struct {
+	flakyEmbedder
+	flakyChatter
+	embeds, chats int
+}
+
+func (c *countingModel) Model() string { return "m" }
+func (c *countingModel) Embed(ctx context.Context, k llm.Kind, texts []string) ([][]float32, error) {
+	c.embeds++
+	return c.flakyEmbedder.Embed(ctx, k, texts)
+}
+func (c *countingModel) Chat(ctx context.Context, r llm.ChatRequest) (llm.ChatResponse, error) {
+	c.chats++
+	return c.flakyChatter.Chat(ctx, r)
+}
+
+// Ranking again for the asking session must not pay the models again.
+func TestRankingTwiceCallsEachModelOnce(t *testing.T) {
+	st, svc := faulty(true)
+	st.events = []domain.EventHit{{ID: "a", SessionID: alice.SessionID, Content: "green tea"}}
+	model := &countingModel{}
+	svc.Retriever.Embedder, svc.Rewriter = model, retrieve.NewRewriter(model)
+	pol := resolved()
+	limit := int64(10000)
+	pol.Policy.Retrieval.Rewrite = &policy.RewritePolicy{Enabled: true, BudgetTokensPerDay: &limit}
+	if _, err := svc.Recall(context.Background(), alice, recall.Request{Query: "tea"}, pol); err != nil {
+		t.Fatal(err)
+	}
+	if model.embeds != 1 || model.chats != 1 {
+		t.Fatalf("%d embeddings and %d rewrites", model.embeds, model.chats)
+	}
+}
+
 func TestAFailedRewriteIsNotCached(t *testing.T) {
 	_, svc := faulty(true)
 	chat := &flakyChatter{down: true}

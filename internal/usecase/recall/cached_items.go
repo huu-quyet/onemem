@@ -234,7 +234,11 @@ func (s *Service) retrieve(ctx context.Context, snap snapshot, p plan) (fusedIte
 	q := p.query
 	var rewriteCode string
 	if s.Rewriter != nil {
-		q.Text, rewriteCode = s.Rewriter.Rewrite(ctx, snap.scope.TenantID, q.Text, snap.policy.Policy.Retrieval.Rewrite)
+		w := snap.rewritten
+		w.once.Do(func() {
+			w.text, w.code = s.Rewriter.Rewrite(ctx, snap.scope.TenantID, q.Text, snap.policy.Policy.Retrieval.Rewrite)
+		})
+		q.Text, rewriteCode = w.text, w.code
 	}
 	retriever := s.Retriever
 	retriever.Embedder = snap.embedder
