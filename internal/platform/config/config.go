@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // ONEMEM_TIMEZONE must work on a host without a zone database
 
 	"github.com/huu-quyet/onemem/internal/platform/crypto"
 )
@@ -62,6 +63,9 @@ type Config struct {
 
 	MaxBodyBytes   int64
 	ExtractEnabled bool
+	// Timezone is where a day begins: for the dates shown beside memories, for
+	// "tomorrow" in a turn and for "last week" in a query. Nil means UTC.
+	Timezone *time.Location
 
 	RateLimitEnabled   bool
 	RateLimitIPRPS     float64
@@ -143,6 +147,11 @@ func Load(ov Overrides) (Config, error) {
 		return Config{}, fmt.Errorf("ONEMEM_REDIS_URL is not supported: there is no Redis cache driver")
 	}
 
+	loc, err := Timezone()
+	if err != nil {
+		return Config{}, err
+	}
+	c.Timezone = loc
 	if d := os.Getenv("ONEMEM_SHUTDOWN_TIMEOUT"); d != "" {
 		parsed, err := time.ParseDuration(d)
 		if err != nil {
@@ -177,6 +186,19 @@ func Load(ov Overrides) (Config, error) {
 		return Config{}, err
 	}
 	return c, nil
+}
+
+// Timezone reads ONEMEM_TIMEZONE; unset means the zone of the host.
+func Timezone() (*time.Location, error) {
+	name := os.Getenv("ONEMEM_TIMEZONE")
+	if name == "" {
+		return time.Local, nil
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, fmt.Errorf("ONEMEM_TIMEZONE: %q is not a time zone name such as Asia/Ho_Chi_Minh or UTC", name)
+	}
+	return loc, nil
 }
 
 // validate enforces fail-closed startup rules.

@@ -44,6 +44,8 @@ type Service struct {
 	Traces *TraceLog
 	// Now is the clock habits are aged against; nil means time.Now in UTC.
 	Now func() time.Time
+	// Location is the time zone of the caller's days; nil means UTC.
+	Location *time.Location
 
 	flights singleflight.Group
 }
@@ -85,6 +87,8 @@ type Item struct {
 	Status string `json:"status,omitempty"`
 	// Sources names the retrieval sources that found the item.
 	Sources []string `json:"sources,omitempty"`
+	// SessionID is the session a journal hit was said in.
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // snapshot is the state every part of one request must agree on.

@@ -105,13 +105,71 @@ func TestARequestWithoutProfileDoesNotLendItsRender(t *testing.T) {
 func TestFactOfKindEventIsRendered(t *testing.T) {
 	st, svc := faulty(true)
 	st.facts = []domain.FactHit{{ID: "f1", Kind: "event", Statement: "RELEASE HAPPENED", Confidence: 1, ValidFrom: time.Now()}}
-	st.events = []domain.EventHit{{ID: "e1", Content: "RAW TURN"}}
+	if text := ask(t, svc, recall.Request{WithContext: true}).Context.Rendered; !strings.Contains(text, "RELEASE HAPPENED") {
+		t.Fatalf("context = %s", text)
+	}
+}
+
+// The history of the current session already carries its turns; a turn of
+// another session may be the only copy of what was said.
+func TestContextHoldsTurnsOfOtherSessionsOnly(t *testing.T) {
+	st, svc := faulty(true)
+	st.events = []domain.EventHit{
+		{ID: "e1", SessionID: alice.SessionID, Content: "SAID JUST NOW"},
+		{ID: "e2", SessionID: "earlier", Content: "SAID LAST MONTH", Ts: time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)},
+		{ID: "e3", SessionID: "earlier", Content: "PASTED LOG " + strings.Repeat("é", 5000)},
+	}
 	got := ask(t, svc, recall.Request{WithContext: true})
-	if len(got.Items) != 2 {
+	if len(got.Items) != 3 {
 		t.Fatalf("items = %+v", got.Items)
 	}
-	if text := got.Context.Rendered; !strings.Contains(text, "RELEASE HAPPENED") || strings.Contains(text, "RAW TURN") {
+	text := got.Context.Rendered
+	if strings.Contains(text, "SAID JUST NOW") || !strings.Contains(text, "SAID LAST MONTH") || !strings.Contains(text, `date="2024-03-01"`) {
 		t.Fatalf("context = %s", text)
+	}
+	if n := strings.Count(text, "é"); n == 0 || n > 1200 {
+		t.Fatalf("the pasted turn kept %d of its characters", n)
+	}
+}
+
+// A cached page of one session must not reach another, whose history holds other
+// turns.
+func TestTurnsOfTheAskingSessionRankLast(t *testing.T) {
+	st, svc := faulty(true)
+	st.events = []domain.EventHit{{ID: "a", SessionID: "s-a", Content: "green tea"}, {ID: "b", SessionID: "s-b", Content: "black coffee"}}
+	for _, tc := range []struct{ session, first, cache string }{
+		{"s-a", "b", recall.CacheMiss}, {"s-b", "a", recall.CacheMiss}, {"s-c", "a", recall.CacheHit}, {"s-a", "b", recall.CacheHit},
+	} {
+		who := alice
+		who.SessionID = tc.session
+		got, err := svc.Recall(context.Background(), who, recall.Request{Query: "tea"}, resolved())
+		if err != nil || len(got.Items) != 2 {
+			t.Fatalf("items = %+v, %v", got.Items, err)
+		}
+		if got.Items[0].ID != tc.first || got.Retrieval != tc.cache {
+			t.Fatalf("session %s: first %s, cache %s; want %s, %s", tc.session, got.Items[0].ID, got.Retrieval, tc.first, tc.cache)
+		}
+	}
+}
+
+func TestAWindowNamedInTheQueryIsCachedForOneDay(t *testing.T) {
+	_, svc := faulty(true)
+	clock := time.Date(2026, 3, 1, 16, 0, 0, 0, time.UTC)
+	svc.Now = func() time.Time { return clock }
+	status := func() string {
+		got, err := svc.Recall(context.Background(), alice, recall.Request{Query: "tea yesterday"}, resolved())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Retrieval
+	}
+	first, again := status(), status()
+	svc.Location = time.FixedZone("UTC+9", 9*3600) // already the 2nd there
+	elsewhere := status()
+	svc.Location = nil
+	clock = clock.Add(24 * time.Hour)
+	if next := status(); first != recall.CacheMiss || again != recall.CacheHit || elsewhere != recall.CacheMiss || next != recall.CacheMiss {
+		t.Fatalf("first %s, again %s, another zone %s, next day %s", first, again, elsewhere, next)
 	}
 }
 

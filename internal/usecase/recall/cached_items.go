@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/huu-quyet/onemem/internal/domain/policy"
 	"github.com/huu-quyet/onemem/internal/domain/tokens"
 	"github.com/huu-quyet/onemem/internal/usecase/assemble"
+	"github.com/huu-quyet/onemem/internal/usecase/retrieve"
 )
 
 // Caches are the layers recall reuses between requests. Each is optional.
@@ -94,12 +96,31 @@ func (s *Service) observeHit(from layer) {
 // items returns the fused items, from C6 or C3 when the hot epoch still
 // matches. C6 is read first because it outlives C3. Both are keyed on the query
 // the caller sent, so a hit never pays for a rewrite.
+//
+// The first answer does not depend on the session, so sessions share it. When it
+// spends places on turns the caller's history already carries, it is computed
+// again with those turns last, for this session alone.
 func (s *Service) items(ctx context.Context, snap snapshot, p plan) (fusedItems, layer, error) {
+	got, from, err := s.itemsFor(ctx, snap, p)
+	session := snap.scope.SessionID
+	if err != nil || session == "" || !slices.ContainsFunc(got.Items, func(it Item) bool { return it.SessionID == session }) {
+		return got, from, err
+	}
+	p.query.CurrentSession = session
+	p.filters += ";s=" + session
+	return s.itemsFor(ctx, snap, p)
+}
+
+func (s *Service) itemsFor(ctx context.Context, snap snapshot, p plan) (fusedItems, layer, error) {
 	scope := snap.scope
 	hash, filters := queryHash(p.query.Text), p.filters
 	if p.query.Journal() {
 		// A new turn moves no epoch, yet it can be the answer.
 		filters += ";j=" + strconv.FormatInt(snap.journal, 10)
+	}
+	if _, named := retrieve.ParseTimeRange(p.query.Text, s.localNow()); named && p.query.ValidAt == nil {
+		// "yesterday" is another day tomorrow, and in another time zone.
+		filters += ";d=" + s.localNow().Format("2006-01-02Z07:00")
 	}
 	key := domain.RetrievalCacheKey(scope, hash, snap.indexVersion, filters, snap.policy.Version)
 	semanticKey := domain.SemanticCacheKey(scope, hash, snap.indexVersion, filters, snap.policy.Version)
@@ -141,6 +162,14 @@ func (s *Service) items(ctx context.Context, snap snapshot, p plan) (fusedItems,
 	}
 	storeItems(ctx, long, semanticKey, snap.epochHot, got)
 	return got, "", nil
+}
+
+// localNow is the clock in the caller's time zone.
+func (s *Service) localNow() time.Time {
+	if s.Location == nil {
+		return s.now().UTC()
+	}
+	return s.now().In(s.Location)
 }
 
 func cachedItems(ctx context.Context, c EpochCache, key string, epochHot int64) (fusedItems, bool) {
@@ -209,6 +238,9 @@ func (s *Service) retrieve(ctx context.Context, snap snapshot, p plan) (fusedIte
 	}
 	retriever := s.Retriever
 	retriever.Embedder = snap.embedder
+	if retriever.Now == nil {
+		retriever.Now = s.localNow
+	}
 	res, err := retriever.Recall(ctx, snap.scope, q, snap.policy.Policy)
 	if err != nil {
 		return got, err
@@ -221,7 +253,7 @@ func (s *Service) retrieve(ctx context.Context, snap snapshot, p plan) (fusedIte
 		got.Items = append(got.Items, Item{
 			ID: it.ID, Kind: it.Kind, Content: it.Content, Score: it.Score, Confidence: it.Confidence,
 			ValidFrom: it.ValidFrom, ValidTo: it.ValidTo, EventIDs: it.Provenance, Tokens: tokens.Estimate(it.Content),
-			Status: it.Status, Sources: it.Sources,
+			Status: it.Status, Sources: it.Sources, SessionID: it.SessionID,
 		})
 	}
 	return got, nil

@@ -51,7 +51,7 @@ func New(cfg config.Config, st Store, pol policy.Policy, pv string, a auth.Authe
 		policies:    policy.NewResolver(pol, pv, nil, 0),
 		fallback:    policy.Resolved{Policy: pol, Version: pv},
 		auth:        a,
-		recall:      &recall.Service{Store: st, Retriever: retrieve.Retriever{Store: st}},
+		recall:      &recall.Service{Store: st, Retriever: retrieve.Retriever{Store: st}, Location: cfg.Timezone},
 		ipLimiter:   newRateLimiter(time.Now),
 		userLimiter: newRateLimiter(time.Now),
 		compactions: newCompactionJobs(4),

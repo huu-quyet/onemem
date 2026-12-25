@@ -91,6 +91,7 @@ for serving. The deployment steps are in [operations.md](operations.md#3-deploy)
 | `ONEMEM_TRUSTED_PROXIES` | empty (trust none) | Comma-separated proxy CIDRs. Their `X-Forwarded-For` header is used for the per-IP limit only, never for identity. |
 | `ONEMEM_CACHE_DRIVER` | `auto` | `auto`, `bbolt`, `lru` or `none`. `redis` is refused at startup. |
 | `ONEMEM_CACHE_DIR` | `~/.cache/onemem` | Directory of the disk cache. Only one server can lock it, so a second server on the same machine needs its own directory. |
+| `ONEMEM_TIMEZONE` | the zone of the host | Zone name such as `Asia/Ho_Chi_Minh`. It decides where a day begins: for the dates beside memories, for "tomorrow" in a stored turn and for "last week" in a query. A container usually runs in UTC, so set it there. |
 | `ONEMEM_RECALL_TRACE_RETENTION` | `720h` (30 days) | How long recall traces and their feedback are kept. `0` keeps none. |
 
 Rate limits and caches are per process. Two server processes do not share them.
@@ -224,7 +225,7 @@ policy changes the version and the caches that depend on it.
 | `context` | `max_input_tokens` | Cap on what OneMem packs. Must not exceed the window minus `reserved_output_tokens`. |
 | `context` | `recall_budget_tokens` | Default budget for `POST /v1/recall`. A request may ask for less. |
 | `context` | `history_keep_tokens` | Amount of recent history kept in a packed context. |
-| `context` | `block_budget_pct` | Share of the budget for skills, procedures, profile, summary and facts. History gets the rest. |
+| `context` | `block_budget_pct` | Share of the budget for skills, procedures, profile, summary and facts. History gets the rest. Without a history, as in `/v1/recall`, facts may use the rest. |
 | `compaction` | `mode` | `host` (the client summarizes), `hub` (the server summarizes on request, never during a write) or `off`. |
 | `compaction` | `trigger_tokens` | A hint for clients. No client is forced to compact. |
 | `compaction` | `target_tokens`, `keep_recent_tokens` | Size of a summary and the history kept after compaction. |

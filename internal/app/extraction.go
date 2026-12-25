@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"time"
 
 	"github.com/huu-quyet/onemem/internal/domain"
 	"github.com/huu-quyet/onemem/internal/domain/llm"
@@ -12,7 +13,7 @@ import (
 
 // NewExtractor builds the extractor a policy asks for. A nil chatter stops after
 // the heuristic tiers; a nil embedder disables semantic novelty.
-func NewExtractor(pol policy.Policy, chatter llm.Chatter, embedder llm.Embedder) *extract.Extractor {
+func NewExtractor(pol policy.Policy, chatter llm.Chatter, embedder llm.Embedder, loc *time.Location) *extract.Extractor {
 	return extract.New(extract.Config{
 		Chatter:            chatter,
 		Embedder:           embedder,
@@ -20,6 +21,7 @@ func NewExtractor(pol policy.Policy, chatter llm.Chatter, embedder llm.Embedder)
 		Budget:             extractBudget(pol),
 		BudgetCapability:   domain.CapabilityExtract,
 		SkipShortRetention: true,
+		Location:           loc,
 		DedupeThreshold:    extractThreshold(pol, func(p *policy.ExtractPolicy) *float64 { return p.DedupeThreshold }),
 		NoveltyThreshold:   extractThreshold(pol, func(p *policy.ExtractPolicy) *float64 { return p.NoveltyThreshold }),
 	})
@@ -27,11 +29,11 @@ func NewExtractor(pol policy.Policy, chatter llm.Chatter, embedder llm.Embedder)
 
 // extractSettings follows the policy of each job's tenant and project. Extractors
 // are cheap to build: they hold the shared model clients and a few numbers.
-func extractSettings(policies *policy.Resolver, chatter llm.Chatter, embedder llm.Embedder) func(context.Context, domain.Scope) consolidate.Settings {
+func extractSettings(policies *policy.Resolver, chatter llm.Chatter, embedder llm.Embedder, loc *time.Location) func(context.Context, domain.Scope) consolidate.Settings {
 	return func(ctx context.Context, scope domain.Scope) consolidate.Settings {
 		resolved := policies.ForScope(ctx, scope.TenantID, scope.ScopeKey)
 		return consolidate.Settings{
-			Extractor: NewExtractor(resolved.Policy, chatter, embedder),
+			Extractor: NewExtractor(resolved.Policy, chatter, embedder, loc),
 			Rules:     ExtractRules(resolved.Policy),
 			Disabled:  !resolved.Policy.Capture.ExtractEnabled,
 			Version:   resolved.Version,

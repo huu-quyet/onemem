@@ -23,6 +23,10 @@ The first release of OneMem.
 - An optional rerank step reorders the top candidates. If it fails, recall keeps its earlier order and reports `rerank_disabled`.
 - Recall understands simple time phrases, such as "last week", and favours the facts from that window.
 - A user's habits, meaning the entities they work with most often, can be recalled and counted.
+- The packed context gives the date of each memory and includes matching turns from earlier sessions, so a model can tell a new value from the one it replaced.
+- A note and the fact written from it are returned once.
+- Extraction reads the date of each turn and stores "tomorrow" as a calendar date. `ONEMEM_TIMEZONE` sets the time zone of those dates.
+- Facts, earlier turns, decisions and lessons are ranked separately and merged with equal weight. The packed context uses the whole recall budget when it needs it.
 - Recall answers can be cached. A cache entry is never shared between users.
 
 ### Identity and access

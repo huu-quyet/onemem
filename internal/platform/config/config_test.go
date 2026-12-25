@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func setBaseEnv(t *testing.T) {
@@ -20,6 +21,26 @@ func setBaseEnv(t *testing.T) {
 		"ONEMEM_ALLOW_INSECURE_EMBEDDED": "",
 	} {
 		t.Setenv(k, v)
+	}
+}
+
+func TestTimezone(t *testing.T) {
+	setBaseEnv(t)
+	t.Setenv("ONEMEM_TIMEZONE", "Asia/Ho_Chi_Minh")
+	cfg, err := Load(Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if day := time.Date(2024, 3, 1, 23, 0, 0, 0, time.UTC).In(cfg.Timezone).Day(); day != 2 {
+		t.Fatalf("day = %d in %v, want the 2nd", day, cfg.Timezone)
+	}
+	t.Setenv("ONEMEM_TIMEZONE", "Hanoi")
+	if _, err := Load(Overrides{}); err == nil || !strings.Contains(err.Error(), "ONEMEM_TIMEZONE") {
+		t.Fatalf("err = %v, want the bad zone name reported", err)
+	}
+	t.Setenv("ONEMEM_TIMEZONE", "")
+	if cfg, err = Load(Overrides{}); err != nil || cfg.Timezone != time.Local {
+		t.Fatalf("default = %v, %v; want the zone of the host", cfg.Timezone, err)
 	}
 }
 

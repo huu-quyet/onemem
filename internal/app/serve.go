@@ -229,10 +229,10 @@ func (s *server) startExtraction(ctx context.Context) {
 		slog.Info("extract worker not started: ONEMEM_LLM_BASE_URL is not set")
 		return
 	}
-	ex := NewExtractor(s.Policy, s.chatter, s.embedder)
+	ex := NewExtractor(s.Policy, s.chatter, s.embedder, s.Config.Timezone)
 	s.http.WithExtractionQueue(consolidate.NewQueue(s.store))
 	worker := consolidate.New(s.store, ex, consolidate.Config{
-		Settings: extractSettings(s.http.Policies(), s.chatter, s.embedder),
+		Settings: extractSettings(s.http.Policies(), s.chatter, s.embedder, s.Config.Timezone),
 		Cache:    cache.NewExtractionCache(s.cache),
 	})
 	go worker.Run(ctx)

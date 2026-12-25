@@ -126,5 +126,9 @@ func newExtractor(pol policy.Policy) (*extract.Extractor, error) {
 		}
 		chatter = client
 	}
-	return app.NewExtractor(pol, chatter, nil), nil
+	loc, err := config.Timezone()
+	if err != nil {
+		return nil, err
+	}
+	return app.NewExtractor(pol, chatter, nil, loc), nil
 }
