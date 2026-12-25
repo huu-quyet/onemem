@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/huu-quyet/onemem/internal/adapter/auth"
-	"github.com/huu-quyet/onemem/internal/domain"
 )
 
 // prewarmTimeout bounds the background warm-up so a slow store cannot pile up
@@ -21,7 +20,8 @@ func (s *Server) prewarmAfterStart(p auth.Principal, agentID, sessionID string) 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), prewarmTimeout)
 		defer cancel()
-		scope := domain.Scope{TenantID: p.TenantID, UserID: p.UserID, AgentID: agentID, SessionID: sessionID}
+		scope := scopeAs(p, agentID)
+		scope.SessionID = sessionID
 		s.recall.Prewarm(ctx, scope, s.policies.For(ctx, scope.TenantID))
 	}()
 }

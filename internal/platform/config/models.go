@@ -32,6 +32,12 @@ type ModelEndpoint struct {
 	BaseURL string
 	Model   string
 	APIKey  string
+	// AuthHeader names the header that carries the key as it is, for example
+	// X-API-Key. Empty means "Authorization: Bearer <key>".
+	AuthHeader string
+	// Headers are sent with every request, for a gateway that wants to know its
+	// caller. They are not a place for credentials: use APIKey.
+	Headers map[string]string
 	// ExtraBody is merged into every chat or embedding request, for
 	// server-specific switches.
 	ExtraBody map[string]any
@@ -56,7 +62,8 @@ type ModelEndpoint struct {
 	Temperature *float64
 	TopP        *float64
 
-	// Rerank only.
+	// Embedding and rerank: the route below BaseURL and the wire format. Empty
+	// means the default of the capability.
 	Path   string
 	Format string
 }
@@ -115,6 +122,7 @@ func (e *endpointEnv) common() {
 	e.text("MODEL", &e.dst.Model)
 	e.text("API_KEY", &e.dst.APIKey)
 	e.keyFile()
+	e.headers()
 	e.millis("TIMEOUT_MS", &e.dst.Timeout, 0)
 }
 
@@ -136,6 +144,7 @@ func (e *endpointEnv) chat() {
 
 func (e *endpointEnv) embedding() {
 	e.resilience()
+	e.route("openai", "batch")
 	e.integer("DIM", &e.dst.Dim, 0, 0)
 	e.integer("MAX_BATCH", &e.dst.MaxBatch, 0, 0)
 	e.millis("QUERY_TIMEOUT_MS", &e.dst.QueryTimeout, MaxQueryTimeout)
@@ -152,11 +161,55 @@ func (e *endpointEnv) embedding() {
 }
 
 func (e *endpointEnv) rerank() {
+	e.route("cohere", "tei")
+}
+
+// route reads the path and the wire format, which must be one of formats.
+func (e *endpointEnv) route(formats ...string) {
 	e.text("PATH", &e.dst.Path)
 	e.text("FORMAT", &e.dst.Format)
-	if f := e.dst.Format; f != "" && f != "cohere" && f != "tei" {
-		e.fail("FORMAT", "%q must be cohere or tei", f)
+	if f := e.dst.Format; f != "" && !slices.Contains(formats, f) {
+		e.fail("FORMAT", "%q must be %s", f, strings.Join(formats, " or "))
 	}
+}
+
+// headers reads AUTH_HEADER and HEADERS. Error messages name the header and
+// never its value.
+func (e *endpointEnv) headers() {
+	e.text("AUTH_HEADER", &e.dst.AuthHeader)
+	if h := e.dst.AuthHeader; h != "" && !validHeaderName(h) {
+		e.fail("AUTH_HEADER", "%q is not a header name", h)
+	}
+	v := e.get("HEADERS")
+	if v == "" {
+		return
+	}
+	if err := json.Unmarshal([]byte(v), &e.dst.Headers); err != nil {
+		e.fail("HEADERS", "must be a JSON object of strings")
+		return
+	}
+	for name, value := range e.dst.Headers {
+		switch {
+		case !validHeaderName(name):
+			e.fail("HEADERS", "%q is not a header name", name)
+		case strings.EqualFold(name, "Authorization"), strings.EqualFold(name, "Content-Type"), strings.EqualFold(name, e.dst.AuthHeader):
+			e.fail("HEADERS", "%s is set by OneMem; use API_KEY and AUTH_HEADER for the key", name)
+		case strings.ContainsAny(value, "\r\n\x00"):
+			e.fail("HEADERS", "the value of %s has a line break", name)
+		}
+	}
+}
+
+func validHeaderName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *endpointEnv) get(name string) string {

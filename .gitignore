@@ -27,6 +27,7 @@ profile.cov
 .env
 .env.*
 !.env.example
+/deploy/**/*.env
 *.local
 secrets/
 *.pem
@@ -42,9 +43,11 @@ secrets/
 /tmp/
 /.tmp/
 
-# Internal working docs: plans, reports, journals, readiness notes.
-# The published docs tree is docs/; planned work stays local.
+# Working documents stay on the machine of the author: plans, design documents,
+# measurement reports. The published docs/ tree holds user guides only.
 /plans/
+/reports/
+/docs/internal/
 
 # Editors and OS
 .DS_Store
@@ -59,4 +62,3 @@ desktop.ini
 
 .agentkit/
 .claude/
-docs

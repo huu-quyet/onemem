@@ -7,6 +7,7 @@ import (
 
 	"github.com/huu-quyet/onemem/internal/adapter/postgres"
 	"github.com/huu-quyet/onemem/internal/domain"
+	"github.com/huu-quyet/onemem/internal/domain/event"
 	"github.com/huu-quyet/onemem/internal/testkit/storetest"
 	"github.com/huu-quyet/onemem/internal/testkit/testpg"
 	"github.com/huu-quyet/onemem/internal/usecase/extract"
@@ -27,6 +28,12 @@ func openStore(t *testing.T) *postgres.Store {
 func seed(t *testing.T, st *postgres.Store, scope domain.Scope) string {
 	t.Helper()
 	evs := storetest.Fixtures(t)
+	// The fixture session holds nothing the heuristics extract on their own: its
+	// note is already a fact and its decision belongs to the register.
+	turn, text := evs[0], "Remember that the staging port is 9443"
+	turn.EventID, turn.Kind, turn.Role = event.NewUUIDv7(), event.KindTurn, event.RoleUser
+	turn.Content, turn.Session, turn.Seq = &text, nil, nil
+	evs = append(evs, turn)
 	if _, err := st.AppendEvents(context.Background(), scope, evs, true); err != nil {
 		t.Fatalf("append: %v", err)
 	}
@@ -292,7 +299,7 @@ func TestFactMapsCandidateKinds(t *testing.T) {
 		Kind: "fact", Payload: payload, Confidence: 0.8,
 		SourceEventIDs: []string{"ev-1"}, PromptVersion: extract.PromptVersion, Model: "stub",
 	}
-	in, err := Fact(cand, time.Now().UTC())
+	in, err := Fact(cand)
 	if err != nil {
 		t.Fatalf("fact: %v", err)
 	}
@@ -306,7 +313,39 @@ func TestFactMapsCandidateKinds(t *testing.T) {
 		t.Fatalf("provenance lost: %+v", in)
 	}
 
-	if _, err := Fact(domain.Candidate{Kind: "fact", Payload: []byte(`{}`)}, time.Now()); err == nil {
+	if _, err := Fact(domain.Candidate{Kind: "fact", Payload: []byte(`{}`)}); err == nil {
 		t.Fatal("a payload without a statement must not become a fact")
+	}
+}
+
+// A turn sent through POST /v1/memories starts and ends its own window. The
+// database rounds the event's time and truncates the window's.
+func TestWindowKeepsATurnRoundedPastItsEnd(t *testing.T) {
+	st := openStore(t)
+	scope := workerScope()
+	ctx := context.Background()
+	evs := storetest.Fixtures(t)
+	at := time.Date(2026, 12, 22, 14, 20, 28, 873_690_900, time.UTC)
+	turn, text := evs[0], "Remember that the staging port is 9443"
+	turn.EventID, turn.Kind, turn.Role = event.NewUUIDv7(), event.KindTurn, event.RoleUser
+	turn.Content, turn.Session, turn.Seq, turn.Ts = &text, nil, nil, at.Format(time.RFC3339Nano)
+	if _, err := st.AppendEvents(ctx, scope, append(evs, turn), true); err != nil {
+		t.Fatal(err)
+	}
+	id, err := st.EnqueueJob(ctx, scope, domain.JobInput{Kind: "extract", Trigger: "turn", SessionID: turn.SessionID, WindowStart: at, WindowEnd: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := st.Job(ctx, scope, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The floor equals the confidence of the regex tier: equal is enough.
+	stats, err := New(st, extract.New(extract.Config{}), Config{Rules: Rules{AutoAccept: true, MinConfidence: 0.7}}).Extract(ctx, scope, job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Turns != 1 || stats.Accepted != 1 {
+		t.Fatalf("stats = %+v, want the turn read and its candidate accepted", stats)
 	}
 }

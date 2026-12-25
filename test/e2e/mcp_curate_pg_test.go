@@ -24,7 +24,7 @@ func TestPGMCPCannotCurate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	admin, err := postgres.OpenAdmin(ctx, dsn)
 	if err != nil {
 		t.Fatalf("admin: %v", err)
@@ -62,8 +62,8 @@ func TestPGMCPCannotCurate(t *testing.T) {
 	cs := connectMCP(t, h.srv.URL, token, p)
 	assertNoCurationTools(t, cs)
 	for tool, args := range map[string]map[string]any{
-		"note":     {"content": "deploys go through CI"},
-		"decision": {"statement": "use PostgreSQL 16"},
+		"note":   {"content": "deploys go through CI"},
+		"decide": {"statement": "use PostgreSQL 16"},
 	} {
 		text, isErr, err := callTool(t, cs, tool, args)
 		if err != nil || !isErr || !strings.Contains(text, "insufficient_scope") {

@@ -2,6 +2,11 @@ package doctor
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -88,6 +93,28 @@ func TestJWKSReachable(t *testing.T) {
 	if c := jwksReachable(context.Background(), config.Config{JWKSURL: down.URL}); c[0].Status != StatusFail {
 		t.Fatalf("HTTP 502: %+v, want fail", c)
 	}
+	// One entry per issuer; an entry may be a PEM file.
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "issuer.pem")
+	if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]Status{}
+	for _, c := range jwksReachable(context.Background(), config.Config{JWKSURL: good.URL + ", " + file + "," + file + ".missing"}) {
+		got[c.Name] = c.Status
+	}
+	want := map[string]Status{"jwks-1": StatusOK, "clock-issuer-1": StatusOK, "jwks-2": StatusOK, "jwks-3": StatusFail}
+	if !maps.Equal(got, want) {
+		t.Fatalf("several sources: %v, want %v", got, want)
+	}
+
 	if c := jwksReachable(context.Background(), config.Config{JWKSURL: "http://insecure.example/jwks"}); c[0].Status != StatusFail {
 		t.Fatalf("plain http: %+v, want fail", c)
 	}

@@ -19,7 +19,7 @@ type ColdRenderer struct {
 	sf    singleflight.Group
 }
 
-// NewColdRenderer builds a renderer with the P0 TTL (10 minutes, not
+// NewColdRenderer builds a renderer with the default TTL (10 minutes, not
 // configurable yet).
 func NewColdRenderer(c Cache) *ColdRenderer {
 	return &ColdRenderer{cache: c, ttl: 10 * time.Minute}

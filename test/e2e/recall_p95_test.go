@@ -20,7 +20,7 @@ import (
 // TestRecallP95HitAndMiss records the absolute recall latency with a warm C3
 // (hit) and with an unseen query (miss). They are different paths: a hit is one
 // cache read, a miss fans out to the lexical, journal and vector sources. Run
-// with -v to see the numbers; the assertions mirror docs/testing.md §11.
+// with -v to see the numbers.
 func TestRecallP95HitAndMiss(t *testing.T) {
 	ctx := context.Background()
 	path := testpg.DSN(t)

@@ -42,6 +42,8 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.audit(r, p, "memory.export", "user", p.UserID, map[string]any{"format": format})
+
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+exportFilename(b.GeneratedAt, ext)+`"`)

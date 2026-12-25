@@ -3,6 +3,7 @@ package httpserver
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ type skillView struct {
 	ID             string          `json:"id"`
 	Owner          string          `json:"owner"`
 	OwnerAgentID   string          `json:"owner_agent_id,omitempty"`
+	OwnerGroup     string          `json:"owner_group,omitempty"`
 	Name           string          `json:"name"`
 	Version        int             `json:"version"`
 	Description    string          `json:"description"`
@@ -49,6 +51,7 @@ type skillView struct {
 type skillRequest struct {
 	AgentID        string          `json:"agent_id"`
 	Owner          string          `json:"owner"`
+	OwnerGroup     string          `json:"owner_group"`
 	Name           string          `json:"name"`
 	Description    string          `json:"description"`
 	WhenToUse      string          `json:"when_to_use"`
@@ -77,7 +80,7 @@ func (s *Server) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body skillRequest
-	if !decodeRegistryBody(w, r, s, &body) {
+	if !s.decodeBody(w, r, &body) {
 		return
 	}
 	if !registryTenantOK(w, r, p.TenantID, p.UserID, body.TenantID, body.UserID) {
@@ -92,7 +95,7 @@ func (s *Server) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	owner, err := domain.NewOwner(body.Owner, agentID)
+	owner, err := domain.NewOwner(body.Owner, agentID, body.OwnerGroup)
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -115,9 +118,7 @@ func (s *Server) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.registryChanged(r, p)
-	s.auditRegistry(r, p, "skill.create", "skill", skill.ID, map[string]any{
-		"name": skill.Name, "version": skill.Version, "status": skill.Status, "owner": skill.Owner.Kind,
-	})
+	s.audit(r, p, "skill.create", "skill", skill.ID, registryDetail(skill.Name, skill.Version, skill.Status, skill.Owner))
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"skill":      skillFromStore(skill, true),
 		"request_id": requestIDFrom(r.Context()),
@@ -142,9 +143,7 @@ func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
 		Domains:  splitRegistryCSV(r.URL.Query().Get("domains")),
 		Limit:    registryLimit(r.URL.Query().Get("limit")),
 	}
-	skills, err := s.store.ListSkills(r.Context(), domain.Scope{
-		TenantID: p.TenantID, UserID: p.UserID, AgentID: agentID,
-	}, q)
+	skills, err := s.store.ListSkills(r.Context(), scopeAs(p, agentID), q)
 	if err != nil {
 		writeRegistryError(w, r, err, "skill")
 		return
@@ -175,9 +174,7 @@ func (s *Server) handleGetSkill(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	skill, err := s.store.SkillByID(r.Context(), domain.Scope{
-		TenantID: p.TenantID, UserID: p.UserID, AgentID: agentID,
-	}, id)
+	skill, err := s.store.SkillByID(r.Context(), scopeAs(p, agentID), id)
 	if err != nil {
 		writeRegistryError(w, r, err, "skill")
 		return
@@ -210,7 +207,7 @@ func (s *Server) promoteOrRetire(w http.ResponseWriter, r *http.Request, promote
 		return
 	}
 	var body registryPromoteRequest
-	if !decodeRegistryBody(w, r, s, &body) {
+	if !s.decodeBody(w, r, &body) {
 		return
 	}
 	if !registryTenantOK(w, r, p.TenantID, p.UserID, body.TenantID, body.UserID) {
@@ -239,9 +236,7 @@ func (s *Server) promoteOrRetire(w http.ResponseWriter, r *http.Request, promote
 	if promote {
 		action = "skill.promote"
 	}
-	s.auditRegistry(r, p, action, "skill", skill.ID, map[string]any{
-		"name": skill.Name, "version": skill.Version, "status": skill.Status, "owner": skill.Owner.Kind,
-	})
+	s.audit(r, p, action, "skill", skill.ID, registryDetail(skill.Name, skill.Version, skill.Status, skill.Owner))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"skill":      skillFromStore(skill, false),
 		"request_id": requestIDFrom(r.Context()),
@@ -308,6 +303,7 @@ func skillFromStore(s domain.Skill, withContent bool) skillView {
 		ID:             s.ID,
 		Owner:          s.Owner.Kind,
 		OwnerAgentID:   s.Owner.AgentID,
+		OwnerGroup:     s.Owner.GroupRef,
 		Name:           s.Name,
 		Version:        s.Version,
 		Description:    s.Description,
@@ -331,23 +327,6 @@ func skillFromStore(s domain.Skill, withContent bool) skillView {
 	return view
 }
 
-// decodeRegistryBody decodes a bounded JSON body and writes the error response
-// itself, so callers only branch on the boolean.
-func decodeRegistryBody(w http.ResponseWriter, r *http.Request, s *Server, dst any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeError(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds limit")
-			return false
-		}
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "invalid JSON body")
-		return false
-	}
-	return true
-}
-
 func registryTenantOK(w http.ResponseWriter, r *http.Request, tenantID, userID, bodyTenant, bodyUser string) bool {
 	if bodyTenant != "" && bodyTenant != tenantID {
 		writeError(w, r, http.StatusForbidden, "tenant_mismatch", "tenant_id does not match the credential")
@@ -365,6 +344,8 @@ func writeRegistryError(w http.ResponseWriter, r *http.Request, err error, kind 
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
 		writeError(w, r, http.StatusNotFound, kind+"_not_found", "no "+kind+" with that id")
+	case errors.Is(err, domain.ErrGroupNotFound):
+		writeError(w, r, http.StatusNotFound, "group_not_found", "you do not belong to a group with that ref")
 	case errors.Is(err, domain.ErrShareRequired):
 		writeError(w, r, http.StatusForbidden, "insufficient_scope", "missing scope "+scopeShare)
 	case errors.Is(err, memory.ErrConfirmationRequired):
@@ -379,23 +360,33 @@ func writeRegistryError(w http.ResponseWriter, r *http.Request, err error, kind 
 
 // registryScope is the caller of a registry write.
 func registryScope(p auth.Principal, agentID string) domain.Scope {
-	return domain.Scope{TenantID: p.TenantID, UserID: p.UserID, AgentID: agentID, CanShare: p.HasScope(scopeShare)}
+	scope := scopeAs(p, agentID)
+	scope.CanShare = p.HasScope(scopeShare)
+	return scope
 }
 
 // registryChanged invalidates the caller's C2 cold render: blocks [2] and [3] are
 // derived from rows that just changed. Other readers of a shared row need no bump,
 // because the C2 key names the selected versions and a version never changes.
 func (s *Server) registryChanged(r *http.Request, p auth.Principal) {
-	_ = s.store.BumpCold(r.Context(), domain.Scope{
-		TenantID: p.TenantID, UserID: p.UserID, AgentID: p.AgentID,
-	}, 1)
+	if err := s.store.BumpCold(r.Context(), scopeOf(p), 1); err != nil {
+		slog.Warn("cold cache not invalidated", "request_id", requestIDFrom(r.Context()), "error", err)
+	}
 }
 
-func (s *Server) auditRegistry(r *http.Request, p auth.Principal, action, targetType, targetID string, detail map[string]any) {
-	err := s.store.InsertAudit(r.Context(), domain.Scope{
-		TenantID: p.TenantID, UserID: p.UserID, AgentID: p.AgentID,
-	}, action, targetType, targetID, detail)
-	_ = err
+// registryDetail describes a registry row in the audit log.
+func registryDetail(name string, version int, status string, owner domain.Owner) map[string]any {
+	detail := map[string]any{"name": name, "version": version, "status": status, "owner": owner.Kind}
+	if owner.GroupRef != "" {
+		detail["owner_group"] = owner.GroupRef
+	}
+	return detail
+}
+
+func (s *Server) audit(r *http.Request, p auth.Principal, action, targetType, targetID string, detail map[string]any) {
+	if err := s.store.InsertAudit(r.Context(), scopeOf(p), action, targetType, targetID, detail); err != nil {
+		slog.Error("audit", "action", action, "request_id", requestIDFrom(r.Context()), "err", err)
+	}
 }
 
 func splitRegistryCSV(raw string) []string {

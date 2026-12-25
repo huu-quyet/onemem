@@ -76,6 +76,16 @@ func TestFlagOverridesEnv(t *testing.T) {
 	}
 }
 
+func TestGroupsClaimIsOffByDefault(t *testing.T) {
+	setBaseEnv(t)
+	for _, claim := range []string{"", "groups"} {
+		t.Setenv("ONEMEM_JWT_GROUPS_CLAIM", claim)
+		if cfg, err := Load(Overrides{}); err != nil || cfg.JWTGroupsClaim != claim {
+			t.Errorf("claim = %q, %v; want %q", cfg.JWTGroupsClaim, err, claim)
+		}
+	}
+}
+
 // The allowlist gates which tenants may be provisioned on first login, so the
 // compiled pattern has to survive Load; losing it allows every tenant.
 func TestLoadKeepsJITTenantPattern(t *testing.T) {

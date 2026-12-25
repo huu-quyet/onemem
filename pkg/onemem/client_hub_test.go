@@ -1,4 +1,4 @@
-package onemem
+package onemem_test
 
 import (
 	"context"
@@ -16,6 +16,7 @@ import (
 	"github.com/huu-quyet/onemem/internal/domain/policy"
 	"github.com/huu-quyet/onemem/internal/platform/config"
 	"github.com/huu-quyet/onemem/internal/testkit/testpg"
+	. "github.com/huu-quyet/onemem/pkg/onemem" // the hub imports this package, so these tests stand outside it
 )
 
 // testIdentity is who the test events are captured as.
@@ -99,7 +100,7 @@ func TestClientRememberRecallForget(t *testing.T) {
 		t.Fatalf("recall rendered no context: %+v", res)
 	}
 
-	dry, err := e.Forget(ctx, ForgetRequest{Selector: ForgetSelector{SessionID: session}, DryRun: true})
+	dry, err := e.Forget(ctx, ForgetRequest{Selector: ForgetSelector{SessionID: session}})
 	if err != nil {
 		t.Fatalf("forget dry run: %v", err)
 	}
@@ -107,7 +108,7 @@ func TestClientRememberRecallForget(t *testing.T) {
 		t.Fatalf("dry run = %+v", dry)
 	}
 
-	real, err := e.Forget(ctx, ForgetRequest{Selector: ForgetSelector{SessionID: session}})
+	real, err := e.Forget(ctx, ForgetRequest{Selector: ForgetSelector{SessionID: session}, DryRun: new(false)})
 	if err != nil {
 		t.Fatalf("forget: %v", err)
 	}

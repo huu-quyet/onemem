@@ -98,6 +98,10 @@ func TestCrossTenantLeak10k(t *testing.T) {
 		if i%3 == 0 && len(facts) != 0 {
 			t.Fatalf("foreign marker returned %d rows at query %d", len(facts), i)
 		}
+		// Without this a store that returns nothing would pass.
+		if i%3 != 0 && len(facts) != 5 {
+			t.Fatalf("own marker returned %d rows at query %d, want 5", len(facts), i)
+		}
 	}
 }
 

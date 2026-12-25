@@ -24,58 +24,70 @@ func (s *Server) WithExtractionQueue(q ExtractionQueue) *Server {
 	return s
 }
 
-// enqueueExtraction schedules one window for the events just accepted. It runs in
-// its own goroutine so a slow enqueue can never delay the receipt, and it drops
-// work rather than failing the request if the queue write fails.
+// enqueueExtraction schedules one window per session of the events just accepted.
+// It runs in its own goroutine so a slow enqueue can never delay the receipt, and
+// it drops work rather than failing the request if the queue write fails.
 func (s *Server) enqueueExtraction(p auth.Principal, events []event.Event, accepted map[string]struct{}) {
 	if s.extract == nil {
 		return
 	}
-	trigger := ""
-	sessionID := ""
-	var start, end time.Time
-	for _, ev := range events {
-		if _, ok := accepted[ev.EventID]; !ok {
-			continue
-		}
-		if !extractable(ev.Kind) {
-			if ev.Kind == event.KindSessionEnd {
-				trigger = string(event.KindSessionEnd)
-				sessionID = ev.SessionID
+	jobs := extractionJobs(events, accepted)
+	if len(jobs) == 0 {
+		return
+	}
+	scope := scopeOf(p)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for _, in := range jobs {
+			if err := s.extract.Enqueue(ctx, scope, in); err != nil {
+				slog.Warn("enqueue extraction failed", "session", in.SessionID, "err", err)
 			}
+		}
+	}()
+}
+
+// extractionJobs names, per session, the time span of the accepted events. A
+// session that only ended in this batch has no span: all of it is read.
+func extractionJobs(events []event.Event, accepted map[string]struct{}) []domain.JobInput {
+	var jobs []domain.JobInput
+	index := map[string]int{}
+	for i := range events {
+		ev := &events[i]
+		ends := ev.Kind == event.KindSessionEnd
+		if _, ok := accepted[ev.EventID]; !ok || !ends && !extractable(ev.Kind) {
 			continue
 		}
 		ts, err := time.Parse(time.RFC3339Nano, ev.Ts)
 		if err != nil {
 			continue
 		}
-		if sessionID == "" {
-			sessionID = ev.SessionID
-			start = ts
+		at, ok := index[ev.SessionID]
+		if !ok {
+			at = len(jobs)
+			index[ev.SessionID] = at
+			jobs = append(jobs, domain.JobInput{Kind: "extract", Trigger: string(event.KindTurn), SessionID: ev.SessionID})
 		}
-		end = ts
-	}
-	if sessionID == "" {
-		return
-	}
-	if trigger == "" {
-		trigger = string(event.KindTurn)
-	}
-	in := domain.JobInput{Kind: "extract", Trigger: trigger, SessionID: sessionID, WindowStart: start, WindowEnd: end}
-	scope := domain.Scope{TenantID: p.TenantID, UserID: p.UserID, AgentID: p.AgentID}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), 5*time.Second)
-		defer cancel()
-		if err := s.extract.Enqueue(ctx, scope, in); err != nil {
-			slog.Warn("enqueue extraction failed", "session", sessionID, "err", err)
+		job := &jobs[at]
+		if ends {
+			job.Trigger = string(event.KindSessionEnd)
+			continue
 		}
-	}()
+		// A batch may arrive out of order, and an inverted window reads nothing.
+		if job.WindowStart.IsZero() || ts.Before(job.WindowStart) {
+			job.WindowStart = ts
+		}
+		if ts.After(job.WindowEnd) {
+			job.WindowEnd = ts
+		}
+	}
+	return jobs
 }
 
 // extractable reports whether an event can carry a memory worth extracting.
 func extractable(kind event.Kind) bool {
 	switch kind {
-	case event.KindTurn, event.KindNote, event.KindDecision, event.KindCompaction:
+	case event.KindTurn, event.KindNote, event.KindCompaction:
 		return true
 	default:
 		return false

@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "event_id": "0190f3a2-0001-7c4e-9b21-000000000011",
+  "tenant_id": "00000000-0000-0000-0000-000000000001",
+  "user_id": "0190f3a2-7c4e-7b21-9d3a-5f6e7a8b9c02",
+  "agent_id": "codex",
+  "session_id": "0190f3a2-1000-7c4e-9b21-000000000002",
+  "branch_id": "00000000-0000-0000-0000-000000000000",
+  "seq": 1,
+  "ts": "2026-11-03T11:00:03.000Z",
+  "kind": "turn",
+  "role": "assistant",
+  "content_ref": {
+    "uri": "artifact://sessions/0190f3a2-1000-7c4e-9b21-000000000002/turn-1.txt",
+    "sha256": "9f2c1d7e4b6a8c0d3e5f7a9b1c2d4e6f8a0b1c3d5e7f9a1b2c4d6e8f0a1b2c3d",
+    "bytes": 18432,
+    "media_type": "text/plain",
+    "expires_at": "2026-12-03T11:00:03.000Z"
+  },
+  "tokens": {
+    "input": 4200,
+    "output": 860,
+    "cached_input": 3000
+  },
+  "provenance": {
+    "adapter": "codex/hook",
+    "adapter_version": "1.0.0",
+    "host_version": "0.55.0",
+    "host_session_id": "0190f3a2-2000-7c4e-9b21-000000000002",
+    "raw_ref": {
+      "uri": "artifact://sessions/0190f3a2-1000-7c4e-9b21-000000000002/raw-1.json",
+      "sha256": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809",
+      "bytes": 4096,
+      "media_type": "application/json"
+    }
+  }
+}

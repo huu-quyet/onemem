@@ -18,11 +18,11 @@ services:
       - ./init-roles.sh:/docker-entrypoint-initdb.d/init-roles.sh:ro
     restart: unless-stopped
 
-  # One-shot schema migration. serve never migrates on its own (avoids races
-  # between replicas), so the hub starts only after this job succeeds. The DSN
+  # One-shot schema migration. serve never migrates on its own, so the hub starts only after this job succeeds. The DSN
   # travels in the environment, not in argv, so the password does not show up in
-  # `docker inspect` command lines. URL-encode special characters in the
-  # password when building POSTGRES_PASSWORD.
+  # `docker inspect` command lines. PostgreSQL gets each password as it is and the
+  # DSN gets it inside a URL, so use only letters, digits, "-", "." and "_" (for
+  # example `openssl rand -hex 24`). URL-encoding it here would not match.
   migrate:
     image: ghcr.io/huu-quyet/onemem:0.0.1
     build:
@@ -46,20 +46,26 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    # Settings of the server. Not `.env` as a whole: that file holds the superuser
+    # password Compose interpolates above, which the server must not see. The auth
+    # settings below come from `.env` by name, because the default mode cannot
+    # start without them; they are ignored in onemem.env.
     env_file:
-      - path: .env
+      - path: onemem.env
         required: false
     environment:
       ONEMEM_AUTH_MODE: ${ONEMEM_AUTH_MODE:-federated}
+      ONEMEM_JWKS_URL:
+      ONEMEM_JWT_ISSUER:
+      ONEMEM_JWT_AUDIENCE:
       ONEMEM_DB_URL: postgres://onemem_serve:${ONEMEM_SERVE_PASSWORD}@postgres:5432/${POSTGRES_DB:-onemem}?sslmode=disable
       ONEMEM_LISTEN_ADDR: 0.0.0.0:8080
       ONEMEM_LOG_FORMAT: json
     ports:
       - "127.0.0.1:8080:8080"
-    volumes:
-      - onemem-data:/var/lib/onemem
+    # Twice ONEMEM_SHUTDOWN_TIMEOUT plus 5 s for traces; the default is 10 s.
+    stop_grace_period: 45s
     restart: unless-stopped
 
 volumes:
   pgdata:
-  onemem-data:

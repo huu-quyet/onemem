@@ -17,12 +17,12 @@ import (
 
 // skillColumns is the read projection shared by every skill query. Arrays are
 // read as text[] so both backends scan the same Go types.
-const skillColumns = `id::text, owner_kind, owner_agent, name, version, description, when_to_use, content,
+const skillColumns = `id::text, owner_kind, owner_agent, coalesce(owner_group, ''), name, version, description, when_to_use, content,
 	coalesce(content_ref::text, ''), tags, agent_ids, domains, status,
 	coalesce(supersedes_id::text, ''), source_event_ids::text[],
 	coalesce(embedding_model, ''), created_at, updated_at`
 
-const procedureColumns = `id::text, owner_kind, owner_agent, name, version, goal, steps,
+const procedureColumns = `id::text, owner_kind, owner_agent, coalesce(owner_group, ''), name, version, goal, steps,
 	preconditions, success_criteria, guards, branches,
 	domains, agents, status, shadow_runs, shadow_successes, shadow_success_rate,
 	source_event_ids::text[], coalesce(embedding_model, ''), created_at, updated_at`
@@ -56,6 +56,9 @@ func (s *Store) PutSkill(ctx context.Context, scope domain.Scope, in domain.Skil
 
 	var out domain.Skill
 	err = s.withTenant(ctx, scope, func(tx pgx.Tx) error {
+		if err := joinGroup(ctx, tx, scope, owner); err != nil {
+			return err
+		}
 		id := event.NewUUIDv7()
 		var contentRef any
 		if len(in.ContentRef) > 0 {
@@ -65,19 +68,20 @@ func (s *Store) PutSkill(ctx context.Context, scope domain.Scope, in domain.Skil
 			INSERT INTO onemem.skills
 			  (id, tenant_id, user_id, name, version, description, when_to_use, content,
 			   content_ref, tags, status, supersedes_id, source_event_ids, agent_ids, domains,
-			   owner_kind, owner_agent, created_by)
+			   owner_kind, owner_agent, created_by, owner_group)
 			SELECT $1, $2, $3, $4, coalesce(prev.version, 0) + 1, $5, $6, $7,
 			       $8::jsonb, $9::text[], $10, prev.id, $11::text[]::uuid[],
-			       $12::text[], $13::text[], $14, $15, $16
+			       $12::text[], $13::text[], $14, $15, $16, $17
 			  FROM (SELECT 1) AS one
 			  LEFT JOIN LATERAL (
 			        SELECT id, version FROM onemem.skills
 			         WHERE tenant_id = $2 AND owner_kind = $14 AND owner_agent = $15
+			           AND owner_group IS NOT DISTINCT FROM $17::text
 			           AND user_id IS NOT DISTINCT FROM $3::uuid AND name = $4
 			         ORDER BY version DESC LIMIT 1) AS prev ON true`,
 			id, scope.TenantID, owner.user, name, in.Description, in.WhenToUse, in.Content,
 			contentRef, textArray(in.Tags), status, stringsToUUIDs(in.SourceEventIDs),
-			textArray(in.AgentIDs), textArray(in.Domains), owner.kind, owner.agent, userArg(scope))
+			textArray(in.AgentIDs), textArray(in.Domains), owner.kind, owner.agent, userArg(scope), owner.group)
 		if err != nil {
 			return err
 		}
@@ -102,7 +106,7 @@ func readSkill(ctx context.Context, tx pgx.Tx, scope domain.Scope, id string) (d
 // scanSkill reads skillColumns; extra receives the columns selected after them.
 func scanSkill(row rowScanner, extra ...any) (domain.Skill, error) {
 	var sk domain.Skill
-	err := row.Scan(append([]any{&sk.ID, &sk.Owner.Kind, &sk.Owner.AgentID, &sk.Name, &sk.Version, &sk.Description, &sk.WhenToUse,
+	err := row.Scan(append([]any{&sk.ID, &sk.Owner.Kind, &sk.Owner.AgentID, &sk.Owner.GroupRef, &sk.Name, &sk.Version, &sk.Description, &sk.WhenToUse,
 		&sk.Content, &sk.ContentRef, &sk.Tags, &sk.AgentIDs, &sk.Domains, &sk.Status,
 		&sk.SupersedesID, &sk.SourceEventIDs, &sk.EmbeddingModel, &sk.CreatedAt, &sk.UpdatedAt}, extra...)...)
 	return sk, err
@@ -264,9 +268,9 @@ func (s *Store) transitionSkill(ctx context.Context, scope domain.Scope, id, tar
 			owner        rowOwner
 		)
 		err := tx.QueryRow(ctx, `
-			SELECT name, status, owner_kind, owner_agent, user_id::text FROM onemem.skills
+			SELECT name, status, owner_kind, owner_agent, owner_group, user_id::text FROM onemem.skills
 			 WHERE `+readableRow+` AND id = $3 FOR UPDATE`,
-			scope.TenantID, userArg(scope), id).Scan(&name, &status, &owner.kind, &owner.agent, &owner.user)
+			scope.TenantID, userArg(scope), id).Scan(&name, &status, &owner.kind, &owner.agent, &owner.group, &owner.user)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.ErrNotFound
 		}
@@ -289,8 +293,9 @@ func (s *Store) transitionSkill(ctx context.Context, scope domain.Scope, id, tar
 			if _, err := tx.Exec(ctx, `
 				UPDATE onemem.skills SET status = 'deprecated'
 				 WHERE tenant_id = $1 AND user_id IS NOT DISTINCT FROM $2::uuid AND name = $3
-				   AND status = 'active' AND id <> $4 AND owner_kind = $5 AND owner_agent = $6`,
-				scope.TenantID, owner.user, name, id, owner.kind, owner.agent); err != nil {
+				   AND status = 'active' AND id <> $4 AND owner_kind = $5 AND owner_agent = $6
+				   AND owner_group IS NOT DISTINCT FROM $7::text`,
+				scope.TenantID, owner.user, name, id, owner.kind, owner.agent, owner.group); err != nil {
 				return err
 			}
 		case domain.RegistryDeprecated:
@@ -335,26 +340,30 @@ func (s *Store) PutProcedure(ctx context.Context, scope domain.Scope, in domain.
 
 	var out domain.Procedure
 	err = s.withTenant(ctx, scope, func(tx pgx.Tx) error {
+		if err := joinGroup(ctx, tx, scope, owner); err != nil {
+			return err
+		}
 		id := event.NewUUIDv7()
 		var err error
 		_, err = tx.Exec(ctx, `
 			INSERT INTO onemem.procedures
 			  (id, tenant_id, user_id, name, version, goal, steps, preconditions,
 			   success_criteria, guards, branches, domains, agents, status,
-			   source_event_ids, owner_kind, owner_agent, created_by)
+			   source_event_ids, owner_kind, owner_agent, created_by, owner_group)
 			SELECT $1, $2, $3, $4, coalesce(prev.version, 0) + 1, $5, $6::jsonb,
 			       $7::jsonb, $8::jsonb, $9::text[], $10::text[], $11::text[],
-			       $12::text[], $13, $14::text[]::uuid[], $15, $16, $17
+			       $12::text[], $13, $14::text[]::uuid[], $15, $16, $17, $18
 			  FROM (SELECT 1) AS one
 			  LEFT JOIN LATERAL (
 			        SELECT version FROM onemem.procedures
 			         WHERE tenant_id = $2 AND owner_kind = $15 AND owner_agent = $16
+			           AND owner_group IS NOT DISTINCT FROM $18::text
 			           AND user_id IS NOT DISTINCT FROM $3::uuid AND name = $4
 			         ORDER BY version DESC LIMIT 1) AS prev ON true`,
 			id, scope.TenantID, owner.user, name, in.Goal,
 			jsonArray(in.Steps), jsonArray(in.Preconditions), jsonArray(in.SuccessCriteria),
 			textArray(in.Guards), textArray(in.Branches), textArray(in.Domains), textArray(in.Agents), status,
-			stringsToUUIDs(in.SourceEventIDs), owner.kind, owner.agent, userArg(scope))
+			stringsToUUIDs(in.SourceEventIDs), owner.kind, owner.agent, userArg(scope), owner.group)
 		if err != nil {
 			return err
 		}
@@ -384,7 +393,7 @@ func scanProcedure(row rowScanner, extra ...any) (domain.Procedure, error) {
 		precond  []string
 		criteria []string
 	)
-	err := row.Scan(append([]any{&p.ID, &p.Owner.Kind, &p.Owner.AgentID, &p.Name, &p.Version, &p.Goal, &steps, &precond, &criteria,
+	err := row.Scan(append([]any{&p.ID, &p.Owner.Kind, &p.Owner.AgentID, &p.Owner.GroupRef, &p.Name, &p.Version, &p.Goal, &steps, &precond, &criteria,
 		&p.Guards, &branches, &p.Domains, &p.Agents, &p.Status, &p.ShadowRuns,
 		&p.ShadowSuccesses, &p.ShadowSuccessRate, &p.SourceEventIDs, &p.EmbeddingModel,
 		&p.CreatedAt, &p.UpdatedAt}, extra...)...)
@@ -555,10 +564,10 @@ func (s *Store) transitionProcedure(ctx context.Context, scope domain.Scope, id,
 			owner        rowOwner
 		)
 		err := tx.QueryRow(ctx, `
-			SELECT name, status, shadow_runs, shadow_success_rate, owner_kind, owner_agent, user_id::text
+			SELECT name, status, shadow_runs, shadow_success_rate, owner_kind, owner_agent, owner_group, user_id::text
 			  FROM onemem.procedures
 			 WHERE `+readableRow+` AND id = $3 FOR UPDATE`,
-			scope.TenantID, userArg(scope), id).Scan(&name, &status, &runs, &rate, &owner.kind, &owner.agent, &owner.user)
+			scope.TenantID, userArg(scope), id).Scan(&name, &status, &runs, &rate, &owner.kind, &owner.agent, &owner.group, &owner.user)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.ErrNotFound
 		}
@@ -587,8 +596,9 @@ func (s *Store) transitionProcedure(ctx context.Context, scope domain.Scope, id,
 			if _, err := tx.Exec(ctx, `
 				UPDATE onemem.procedures SET status = 'deprecated'
 				 WHERE tenant_id = $1 AND user_id IS NOT DISTINCT FROM $2::uuid AND name = $3
-				   AND status = 'active' AND id <> $4 AND owner_kind = $5 AND owner_agent = $6`,
-				scope.TenantID, owner.user, name, id, owner.kind, owner.agent); err != nil {
+				   AND status = 'active' AND id <> $4 AND owner_kind = $5 AND owner_agent = $6
+				   AND owner_group IS NOT DISTINCT FROM $7::text`,
+				scope.TenantID, owner.user, name, id, owner.kind, owner.agent, owner.group); err != nil {
 				return err
 			}
 		}
@@ -675,7 +685,7 @@ func (s *Store) FinishProcedureRun(ctx context.Context, scope domain.Scope, runI
 			UPDATE onemem.procedures
 			   SET shadow_runs = shadow_runs + 1,
 			       shadow_successes = shadow_successes + CASE WHEN $4 = 'succeeded' THEN 1 ELSE 0 END,
-			       shadow_success_rate = ((shadow_successes + CASE WHEN $4 = 'succeeded' THEN 1 ELSE 0 END)::real
+			       shadow_success_rate = ((shadow_successes + CASE WHEN $4 = 'succeeded' THEN 1 ELSE 0 END)::float8
 			                              / (shadow_runs + 1)),
 			       updated_at = now()
 			 WHERE `+readableRow+` AND id = $3 AND status = 'shadow'`,
@@ -748,7 +758,30 @@ func scanRun(row rowScanner) (domain.ProcedureRun, error) {
 
 // ReplaceEpisodes rebuilds the task windows of one session.
 func (s *Store) ReplaceEpisodes(ctx context.Context, scope domain.Scope, sessionID string, eps []domain.EpisodeInput) (int, error) {
+	stored := 0
 	err := s.withTenant(ctx, scope, func(tx pgx.Tx) error {
+		// The caller read the turns in an earlier transaction. An episode whose
+		// turn was forgotten since would bring its text back.
+		var cited []string
+		for i := range eps {
+			cited = append(cited, eps[i].EventIDs...)
+		}
+		// All at once, because locks taken in another order than a forget takes
+		// them would deadlock with it.
+		if _, err := lockEvidence(ctx, tx, scope, cited); err != nil {
+			return err
+		}
+		live := make([]domain.EpisodeInput, 0, len(eps))
+		for i := range eps {
+			src, err := lockEvidence(ctx, tx, scope, eps[i].EventIDs)
+			if err != nil {
+				return err
+			}
+			if !src.redacted {
+				live = append(live, eps[i])
+			}
+		}
+		eps, stored = live, len(live)
 		if _, err := tx.Exec(ctx, `
 			DELETE FROM onemem.episodes
 			 WHERE tenant_id = $1 AND user_id = $2 AND session_id = NULLIF($3, '')::uuid`,
@@ -778,7 +811,7 @@ func (s *Store) ReplaceEpisodes(ctx context.Context, scope domain.Scope, session
 	if err != nil {
 		return 0, err
 	}
-	return len(eps), nil
+	return stored, nil
 }
 
 // ListEpisodes lists task windows newest first.

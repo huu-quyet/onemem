@@ -19,12 +19,14 @@ func NewChat(e config.ModelEndpoint) (*Client, error) {
 func NewReranker(e config.ModelEndpoint) *HTTPReranker {
 	return NewHTTPReranker(HTTPRerankerOptions{
 		BaseURL: e.BaseURL, Path: e.Path, Model: e.Model, APIKey: e.APIKey, Timeout: e.Timeout, Format: e.Format,
+		AuthHeader: e.AuthHeader, Headers: e.Headers,
 	})
 }
 
 func settingsFrom(e config.ModelEndpoint, capability string) Settings {
 	return Settings{
 		BaseURL: e.BaseURL, Model: e.Model, APIKey: e.APIKey, Capability: capability, ExtraBody: e.ExtraBody,
+		AuthHeader: e.AuthHeader, Headers: e.Headers, Path: e.Path, Format: e.Format,
 		Dim: e.Dim, SendDimensions: e.SendDimensions, MaxInputTokens: e.MaxInputTokens, MaxBatch: e.MaxBatch,
 		QueryPrefix: e.QueryPrefix, DocumentPrefix: e.DocumentPrefix, QueryTimeout: e.QueryTimeout,
 		Temperature: e.Temperature, TopP: e.TopP, MaxTokens: e.MaxTokens,

@@ -23,7 +23,7 @@ func fieldErr(field, format string, args ...any) error {
 	return &FieldError{Field: field, Message: fmt.Sprintf(format, args...)}
 }
 
-// Validate enforces the P0 policy rules from configuration.md §5.
+// Validate enforces the policy rules described in docs/configuration.md.
 func Validate(p Policy) error {
 	if p.SchemaVersion != 1 {
 		return fieldErr("schema_version", "must be 1, got %d", p.SchemaVersion)

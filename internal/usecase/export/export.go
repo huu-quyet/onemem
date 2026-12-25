@@ -83,7 +83,11 @@ func Run(ctx context.Context, st Store, scope domain.Scope, opt Options) (int, e
 			return written, err
 		}
 		written++
-		if prof, ok, err := st.ActiveProfile(ctx, scope); err == nil && ok {
+		prof, ok, err := st.ActiveProfile(ctx, scope)
+		if err != nil {
+			return written, fmt.Errorf("export: read profile: %w", err)
+		}
+		if ok {
 			pb, _ := json.MarshalIndent(prof, "", "  ")
 			if err := writeFile(filepath.Join(opt.OutDir, "profile.json"), string(pb)+"\n"); err != nil {
 				return written, err

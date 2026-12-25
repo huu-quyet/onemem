@@ -16,6 +16,7 @@ type procedureView struct {
 	ID               string    `json:"id"`
 	Owner            string    `json:"owner"`
 	OwnerAgentID     string    `json:"owner_agent_id,omitempty"`
+	OwnerGroup       string    `json:"owner_group,omitempty"`
 	Name             string    `json:"name"`
 	Version          int       `json:"version"`
 	Goal             string    `json:"goal"`
@@ -39,6 +40,7 @@ type procedureView struct {
 type procedureRequest struct {
 	AgentID         string   `json:"agent_id"`
 	Owner           string   `json:"owner"`
+	OwnerGroup      string   `json:"owner_group"`
 	Name            string   `json:"name"`
 	Goal            string   `json:"goal"`
 	Steps           []string `json:"steps"`
@@ -102,7 +104,7 @@ func (s *Server) handleCreateProcedure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body procedureRequest
-	if !decodeRegistryBody(w, r, s, &body) {
+	if !s.decodeBody(w, r, &body) {
 		return
 	}
 	if !registryTenantOK(w, r, p.TenantID, p.UserID, body.TenantID, body.UserID) {
@@ -117,7 +119,7 @@ func (s *Server) handleCreateProcedure(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	owner, err := domain.NewOwner(body.Owner, agentID)
+	owner, err := domain.NewOwner(body.Owner, agentID, body.OwnerGroup)
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -141,9 +143,7 @@ func (s *Server) handleCreateProcedure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.registryChanged(r, p)
-	s.auditRegistry(r, p, "procedure.create", "procedure", proc.ID, map[string]any{
-		"name": proc.Name, "version": proc.Version, "status": proc.Status, "owner": proc.Owner.Kind,
-	})
+	s.audit(r, p, "procedure.create", "procedure", proc.ID, registryDetail(proc.Name, proc.Version, proc.Status, proc.Owner))
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"procedure":  procedureFromStore(proc),
 		"request_id": requestIDFrom(r.Context()),
@@ -161,9 +161,7 @@ func (s *Server) handleListProcedures(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	procs, err := s.store.ListProcedures(r.Context(), domain.Scope{
-		TenantID: p.TenantID, UserID: p.UserID, AgentID: agentID,
-	}, domain.RegistryQuery{
+	procs, err := s.store.ListProcedures(r.Context(), scopeAs(p, agentID), domain.RegistryQuery{
 		Name:     strings.TrimSpace(r.URL.Query().Get("name")),
 		Statuses: splitRegistryCSV(r.URL.Query().Get("status")),
 		AgentID:  agentID,
@@ -200,9 +198,7 @@ func (s *Server) handleGetProcedure(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	proc, err := s.store.ProcedureByID(r.Context(), domain.Scope{
-		TenantID: p.TenantID, UserID: p.UserID, AgentID: agentID,
-	}, id)
+	proc, err := s.store.ProcedureByID(r.Context(), scopeAs(p, agentID), id)
 	if err != nil {
 		writeRegistryError(w, r, err, "procedure")
 		return
@@ -235,7 +231,7 @@ func (s *Server) promoteOrRetireProcedure(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var body registryPromoteRequest
-	if !decodeRegistryBody(w, r, s, &body) {
+	if !s.decodeBody(w, r, &body) {
 		return
 	}
 	if !registryTenantOK(w, r, p.TenantID, p.UserID, body.TenantID, body.UserID) {
@@ -268,9 +264,7 @@ func (s *Server) promoteOrRetireProcedure(w http.ResponseWriter, r *http.Request
 	if promote {
 		action = "procedure.promote"
 	}
-	s.auditRegistry(r, p, action, "procedure", proc.ID, map[string]any{
-		"name": proc.Name, "version": proc.Version, "status": proc.Status, "owner": proc.Owner.Kind,
-	})
+	s.audit(r, p, action, "procedure", proc.ID, registryDetail(proc.Name, proc.Version, proc.Status, proc.Owner))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"procedure":  procedureFromStore(proc),
 		"request_id": requestIDFrom(r.Context()),
@@ -286,7 +280,7 @@ func (s *Server) handleStartProcedureRun(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var body procedureRunRequest
-	if !decodeRegistryBody(w, r, s, &body) {
+	if !s.decodeBody(w, r, &body) {
 		return
 	}
 	if !registryTenantOK(w, r, p.TenantID, p.UserID, body.TenantID, body.UserID) {
@@ -309,9 +303,7 @@ func (s *Server) handleStartProcedureRun(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	run, err := s.store.StartProcedureRun(r.Context(), domain.Scope{
-		TenantID: p.TenantID, UserID: p.UserID, AgentID: agentID,
-	}, domain.ProcedureRunInput{
+	run, err := s.store.StartProcedureRun(r.Context(), scopeAs(p, agentID), domain.ProcedureRunInput{
 		ProcedureID: body.ProcedureID,
 		SessionID:   body.SessionID,
 		EventIDs:    body.EventIDs,
@@ -340,7 +332,7 @@ func (s *Server) handleFinishProcedureRun(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var body procedureRunFinishRequest
-	if !decodeRegistryBody(w, r, s, &body) {
+	if !s.decodeBody(w, r, &body) {
 		return
 	}
 	if !registryTenantOK(w, r, p.TenantID, p.UserID, body.TenantID, body.UserID) {
@@ -366,7 +358,7 @@ func (s *Server) handleFinishProcedureRun(w http.ResponseWriter, r *http.Request
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	scope := domain.Scope{TenantID: p.TenantID, UserID: p.UserID, AgentID: agentID}
+	scope := scopeAs(p, agentID)
 	run, err := s.store.FinishProcedureRun(r.Context(), scope, runID, domain.ProcedureRunFinish{
 		Status:   body.Status,
 		Outcome:  body.Outcome,
@@ -405,9 +397,7 @@ func (s *Server) handleListProcedureRuns(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	runs, err := s.store.ProcedureRuns(r.Context(), domain.Scope{
-		TenantID: p.TenantID, UserID: p.UserID, AgentID: agentID,
-	}, procedureID, registryLimit(r.URL.Query().Get("limit")))
+	runs, err := s.store.ProcedureRuns(r.Context(), scopeAs(p, agentID), procedureID, registryLimit(r.URL.Query().Get("limit")))
 	if err != nil {
 		writeRegistryError(w, r, err, "procedure_run")
 		return
@@ -438,9 +428,7 @@ func (s *Server) handleListEpisodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	eps, err := s.store.ListEpisodes(r.Context(), domain.Scope{
-		TenantID: p.TenantID, UserID: p.UserID, AgentID: agentID,
-	}, domain.EpisodeQuery{SessionID: sessionID, Limit: registryLimit(r.URL.Query().Get("limit"))})
+	eps, err := s.store.ListEpisodes(r.Context(), scopeAs(p, agentID), domain.EpisodeQuery{SessionID: sessionID, Limit: registryLimit(r.URL.Query().Get("limit"))})
 	if err != nil {
 		writeRegistryError(w, r, err, "episode")
 		return
@@ -504,7 +492,7 @@ func validateProcedureRequest(body procedureRequest) error {
 func validateEventIDs(ids []string) error {
 	for _, id := range ids {
 		if !domain.IsUUID(id) {
-			return errors.New("event_ids must all be UUIDs")
+			return errors.New("event ids must all be UUIDs")
 		}
 	}
 	return nil
@@ -515,6 +503,7 @@ func procedureFromStore(p domain.Procedure) procedureView {
 		ID:               p.ID,
 		Owner:            p.Owner.Kind,
 		OwnerAgentID:     p.Owner.AgentID,
+		OwnerGroup:       p.Owner.GroupRef,
 		Name:             p.Name,
 		Version:          p.Version,
 		Goal:             p.Goal,

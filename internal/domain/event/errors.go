@@ -2,7 +2,7 @@ package event
 
 import "fmt"
 
-// Error is a contract violation from docs/event-envelope.md §4. The Code is
+// Error is a violation of the event contract. The Code is
 // stable for clients; Field is a dotted JSON path when the violation maps to a
 // single field.
 type Error struct {
@@ -25,7 +25,7 @@ func invalid(code, field, format string, args ...any) *Error {
 	return &Error{Code: code, Field: field, Message: fmt.Sprintf(format, args...)}
 }
 
-// HTTPStatus maps an event error to the API status from docs/api.md §Errors.
+// HTTPStatus maps an event error to the API status listed in docs/api.md.
 func (e *Error) HTTPStatus() int {
 	switch e.Code {
 	case CodeInvalidJSON, CodeInvalidField, CodeMissingField,

@@ -38,8 +38,7 @@ const defaultResolverCapacity = 1024
 
 // Resolver picks the policy for a tenant (and optionally a project). A missing
 // row, an unreadable table or an invalid row never fails a request: the last
-// good value is kept, otherwise the fallback applies, and the problem is logged
-// (security.md §4.5).
+// good value is kept, otherwise the fallback applies, and the problem is logged.
 type Resolver struct {
 	fallback Resolved
 	src      TenantSource
@@ -158,12 +157,12 @@ func (r *Resolver) load(ctx context.Context, tenantID, scopeKey string) (Resolve
 	if err != nil {
 		return Resolved{}, err
 	}
-	if !found {
-		return r.fallback, nil
-	}
-	p, v, err := Parse(raw)
-	if err != nil {
-		return Resolved{}, err
+	// A tenant without a row still has project policies: they narrow the fallback.
+	p, v := r.fallback.Policy, r.fallback.Version
+	if found {
+		if p, v, err = Parse(raw); err != nil {
+			return Resolved{}, err
+		}
 	}
 	if scopeKey == "" {
 		return Resolved{Policy: p, Version: v}, nil

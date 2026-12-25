@@ -50,7 +50,7 @@ func newStatsCmd() *cobra.Command {
 	return cmd
 }
 
-// formatStats renders the operations §7.3 layout. Cache hit ratio is a runtime
+// formatStats renders the layout shown in docs/operations.md. Cache hit ratio is a runtime
 // figure the CLI cannot see, so only the configured driver is shown.
 func formatStats(s stats.Stats, cacheDriver string) string {
 	oldest := "none"

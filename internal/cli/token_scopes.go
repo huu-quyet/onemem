@@ -17,11 +17,12 @@ var defaultTokenScopes = []string{"memory.read", "memory.write"}
 // every other scope, granting it to a bearer token would bypass the curate
 // gate over HTTP.
 var grantableTokenScopes = map[string]bool{
-	"memory.read":   true,
-	"memory.write":  true,
-	"memory.forget": true,
-	"memory.curate": true,
-	"memory.share":  true,
+	"memory.read":     true,
+	"memory.write":    true,
+	"memory.forget":   true,
+	"memory.curate":   true,
+	"memory.share":    true,
+	"memory.delegate": true,
 }
 
 // parseTokenScopes resolves the --scopes flag. An empty flag yields the
@@ -39,7 +40,7 @@ func parseTokenScopes(list string) ([]string, error) {
 			continue
 		}
 		if !grantableTokenScopes[scope] {
-			return nil, fmt.Errorf("scope %q cannot be granted to an API token (allowed: memory.read, memory.write, memory.forget, memory.curate, memory.share)", scope)
+			return nil, fmt.Errorf("scope %q cannot be granted to an API token (allowed: memory.read, memory.write, memory.forget, memory.curate, memory.share, memory.delegate)", scope)
 		}
 		seen[scope] = true
 		out = append(out, scope)

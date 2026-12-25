@@ -33,14 +33,18 @@ func NewRewriter(c llm.Chatter) *Rewriter {
 	return &Rewriter{Chatter: c, Timeout: defaultRewriteTimeout, MaxTokens: defaultRewriteMaxToken}
 }
 
+// DegradedRewrite means the model that should have rewritten the query failed.
+const DegradedRewrite = "rewrite_unavailable"
+
 // Rewrite returns the rewritten query, or the original query when the policy is
-// off, the budget is exhausted, or the model returns nothing usable.
-func (r *Rewriter) Rewrite(ctx context.Context, tenantID, query string, rp *policy.RewritePolicy) string {
+// off, the budget is exhausted, or the model returns nothing usable. The code is
+// DegradedRewrite when the model failed, else empty.
+func (r *Rewriter) Rewrite(ctx context.Context, tenantID, query string, rp *policy.RewritePolicy) (text, code string) {
 	if r == nil || r.Chatter == nil || rp == nil || !rp.Enabled {
-		return query
+		return query, ""
 	}
 	if rp.BudgetTokensPerDay == nil || *rp.BudgetTokensPerDay <= 0 {
-		return query
+		return query, ""
 	}
 	limit := *rp.BudgetTokensPerDay
 	maxTokens := r.MaxTokens
@@ -52,7 +56,7 @@ func (r *Rewriter) Rewrite(ctx context.Context, tenantID, query string, rp *poli
 	// cannot overspend; settle to the reported usage afterwards.
 	estimate := int64(tokens.Estimate(query) + maxTokens)
 	if !r.budget.allow(tenantID, estimate, limit) {
-		return query
+		return query, ""
 	}
 
 	timeout := r.Timeout
@@ -71,15 +75,15 @@ func (r *Rewriter) Rewrite(ctx context.Context, tenantID, query string, rp *poli
 		MaxTokens:   maxTokens,
 	})
 	if err != nil {
-		return query
+		return query, DegradedRewrite
 	}
 	if used := int64(resp.InputTokens + resp.OutputTokens); used > 0 {
 		r.budget.settle(tenantID, estimate, used)
 	}
 	if clean := cleanRewrite(resp.Text, query); clean != "" {
-		return clean
+		return clean, ""
 	}
-	return query
+	return query, ""
 }
 
 // cleanRewrite keeps only a single short line; anything else falls back.

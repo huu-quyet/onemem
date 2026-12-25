@@ -18,7 +18,7 @@ import (
 	"github.com/huu-quyet/onemem/pkg/onemem"
 )
 
-// The OpenAPI drift test compares docs/openapi.yaml with the Go structs the
+// The OpenAPI drift test compares api/openapi.yaml with the Go structs the
 // hub actually decodes requests into and encodes responses from, field by
 // field and in both directions, recursing into nested objects. The handler
 // structs are unexported, so they are read from source with go/ast rather than
@@ -41,6 +41,10 @@ var specToGo = map[string]string{
 	"Receipt":                   "internal/adapter/httpserver.writeReceipt",
 	"MemoriesRequest":           "internal/adapter/httpserver.memoriesRequest",
 	"MemoryMessage":             "internal/adapter/httpserver.memoryMessage",
+	"Entity":                    "internal/domain.Entity",
+	"Habit":                     "internal/adapter/httpserver.habitView",
+	"RecallTrace":               "internal/adapter/httpserver.traceView",
+	"FeedbackRequest":           "internal/adapter/httpserver.feedbackRequest",
 	"MemoriesReceipt":           "internal/adapter/httpserver.memoriesReceipt",
 	"RecallRequest":             "internal/adapter/httpserver.recallRequest",
 	"RecallItem":                "internal/adapter/httpserver.recallItem",
@@ -252,7 +256,7 @@ type spec struct {
 
 func loadSpec(t *testing.T) spec {
 	t.Helper()
-	raw, err := os.ReadFile(repoPath(t, "docs", "openapi.yaml"))
+	raw, err := os.ReadFile(repoPath(t, "api", "openapi.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,6 +473,9 @@ func TestOpenAPICoversTheGoSDK(t *testing.T) {
 		{"CompactRequest", onemem.CompactRequest{}},
 		{"CompactResponse", onemem.CompactResult{}},
 		{"Event", onemem.Event{}},
+		{"MemoriesRequest", onemem.RetainRequest{}},
+		{"Habit", onemem.Habit{}},
+		{"FeedbackRequest", onemem.FeedbackRequest{}},
 	}
 	d := &drift{}
 	for _, tc := range cases {

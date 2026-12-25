@@ -1,6 +1,6 @@
 """Request and response types for the OneMem wire protocol.
 
-The types mirror the JSON in ``docs/openapi.yaml``. They are plain dataclasses so
+The types mirror the JSON in ``api/openapi.yaml``. They are plain dataclasses so
 they stay usable without a validation framework: build them, call the client,
 read the fields.
 """
@@ -324,6 +324,7 @@ class RecallItem:
     valid_to: str | None = None
     tokens: int = 0
     event_ids: list[str] = field(default_factory=list)
+    status: str | None = None  # decisions only
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "RecallItem":
@@ -338,6 +339,7 @@ class RecallItem:
             valid_to=raw.get("valid_to"),
             tokens=int(raw.get("tokens") or 0),
             event_ids=list(provenance.get("event_ids") or []),
+            status=raw.get("status"),
         )
 
 
@@ -373,6 +375,8 @@ class RecallResponse:
     request_id: str | None = None
     # The raw ``cache`` object; ``cache["hint"]`` marks where the stable prompt prefix ends.
     cache: dict[str, Any] = field(default_factory=dict)
+    # Names this recall in ``feedback``; None when the hub keeps no traces.
+    trace_id: str | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "RecallResponse":
@@ -384,6 +388,7 @@ class RecallResponse:
             degraded=raw.get("degraded"),
             request_id=raw.get("request_id"),
             cache=cache if isinstance(cache, dict) else {},
+            trace_id=raw.get("trace_id"),
         )
 
 
@@ -392,10 +397,20 @@ class ForgetSelector:
     event_ids: list[str] = field(default_factory=list)
     fact_ids: list[str] = field(default_factory=list)
     session_id: str | None = None
+    # Forgets what matches a text.
+    query: str | None = None
+    # RFC 3339. Forgets what was stored before this time.
+    before: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return _clean(
-            {"event_ids": self.event_ids or None, "fact_ids": self.fact_ids or None, "session_id": self.session_id}
+            {
+                "event_ids": self.event_ids or None,
+                "fact_ids": self.fact_ids or None,
+                "session_id": self.session_id or None,
+                "query": self.query or None,
+                "before": self.before or None,
+            }
         )
 
 
@@ -407,6 +422,9 @@ class ForgetResult:
     cache_purged: bool = False
     purge_pending: bool = False
     request_id: str | None = None
+    # True when nothing was changed: the counts say what would be forgotten.
+    dry_run: bool = False
+    candidates: int = 0
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "ForgetResult":
@@ -417,6 +435,8 @@ class ForgetResult:
             cache_purged=bool(raw.get("cache_purged")),
             purge_pending=bool(raw.get("purge_pending")),
             request_id=raw.get("request_id"),
+            dry_run=bool(raw.get("dry_run")),
+            candidates=int(raw.get("candidates") or 0),
         )
 
 
@@ -428,25 +448,95 @@ class EventRange:
 
 @dataclass(slots=True)
 class CompactResult:
-    summary: bool = False
+    """The outcome of a compaction.
+
+    With a ``job_id`` the compaction still runs in the background: ``status`` is
+    ``running``, there is no summary yet, and ``compaction_job`` has the outcome.
+    """
+
+    summary: str = ""
     generation: int = 0
     tokens: int = 0
     strategy: str = ""
-    degraded: str | None = None
+    degraded: list[str] = field(default_factory=list)
     event_range: EventRange | None = None
     request_id: str | None = None
+    job_id: str | None = None
+    status: str | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "CompactResult":
         rng = raw.get("event_range")
         return cls(
-            summary=bool(raw.get("summary")),
+            summary=str(raw.get("summary") or ""),
             generation=int(raw.get("generation") or 0),
             tokens=int(raw.get("tokens") or 0),
             strategy=str(raw.get("strategy", "")),
-            degraded=raw.get("degraded"),
+            degraded=list(raw.get("degraded") or []),
             event_range=EventRange(int(rng.get("from_seq") or 0), int(rng.get("to_seq") or 0)) if rng else None,
             request_id=raw.get("request_id"),
+            job_id=raw.get("job_id"),
+            status=raw.get("status"),
+        )
+
+
+@dataclass(slots=True)
+class CompactionJob:
+    """A background compaction; ``status`` is ``running``, ``done`` or ``failed``."""
+
+    job_id: str = ""
+    session_id: str = ""
+    status: str = ""
+    created_at: str | None = None
+    generation: int = 0
+    tokens: int = 0
+    strategy: str = ""
+    model: str = ""
+    prompt_version: str = ""
+    degraded: list[str] = field(default_factory=list)
+    error: str | None = None
+    request_id: str | None = None
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "CompactionJob":
+        return cls(
+            job_id=str(raw.get("job_id", "")),
+            session_id=str(raw.get("session_id", "")),
+            status=str(raw.get("status", "")),
+            created_at=raw.get("created_at"),
+            generation=int(raw.get("generation") or 0),
+            tokens=int(raw.get("tokens") or 0),
+            strategy=str(raw.get("strategy") or ""),
+            model=str(raw.get("model") or ""),
+            prompt_version=str(raw.get("prompt_version") or ""),
+            degraded=list(raw.get("degraded") or []),
+            error=raw.get("error"),
+            request_id=raw.get("request_id"),
+        )
+
+
+@dataclass(slots=True)
+class Habit:
+    """An entity the user keeps working with; ``count`` is a number of turns."""
+
+    kind: str = ""
+    type: str = ""
+    id: str = ""
+    name: str = ""
+    aliases: list[str] = field(default_factory=list)
+    count: int = 0
+    last_seen: str | None = None
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "Habit":
+        return cls(
+            kind=str(raw.get("kind", "")),
+            type=str(raw.get("type") or ""),
+            id=str(raw.get("id", "")),
+            name=str(raw.get("name", "")),
+            aliases=list(raw.get("aliases") or []),
+            count=int(raw.get("count") or 0),
+            last_seen=raw.get("last_seen"),
         )
 
 

@@ -67,6 +67,11 @@ func TestModelEnvMistakesAreErrors(t *testing.T) {
 		"boolean":       {map[string]string{"ONEMEM_EMBEDDING_SEND_DIMENSIONS": "maybe"}, "not a boolean"},
 		"extra body":    {map[string]string{"ONEMEM_EMBEDDING_EXTRA_BODY": "[1]"}, "JSON object"},
 		"rerank format": {map[string]string{"ONEMEM_RERANK_FORMAT": "teii"}, "cohere or tei"},
+		"embed format":  {map[string]string{"ONEMEM_EMBEDDING_FORMAT": "cohere"}, "openai or batch"},
+		"auth header":   {map[string]string{"ONEMEM_EMBEDDING_AUTH_HEADER": "X API"}, "not a header name"},
+		"headers shape": {map[string]string{"ONEMEM_EMBEDDING_HEADERS": `{"X-Org":1}`}, "JSON object of strings"},
+		"headers key":   {map[string]string{"ONEMEM_EMBEDDING_HEADERS": `{"authorization":"x"}`}, "set by OneMem"},
+		"headers break": {map[string]string{"ONEMEM_EMBEDDING_HEADERS": `{"X-Org":"a\nb"}`}, "line break"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			setModelEnv(t, ok)

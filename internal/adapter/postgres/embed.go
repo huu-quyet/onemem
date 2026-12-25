@@ -70,6 +70,33 @@ func (s *Store) SetFactEmbedding(ctx context.Context, scope domain.Scope, factID
 	})
 }
 
+// deferrable maps a kind of queued row to its table.
+var deferrable = map[string]string{
+	domain.EmbeddingKindFact:     "memory_facts",
+	domain.RegistryKindSkill:     "skills",
+	domain.RegistryKindProcedure: "procedures",
+	domain.RegistryKindDecision:  "decisions",
+}
+
+// DeferEmbedding takes a row that could not be embedded out of the queue for a
+// while: two minutes, doubled by every failure up to about an hour. It never
+// gives up, because a changed model may accept the text.
+func (s *Store) DeferEmbedding(ctx context.Context, scope domain.Scope, kind, id string) error {
+	table, ok := deferrable[kind]
+	if !ok {
+		return fmt.Errorf("store: no embeddings for kind %q", kind)
+	}
+	return s.withTenant(ctx, scope, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE onemem.`+table+` AS r
+			   SET embed_attempts = embed_attempts + 1,
+			       embed_after = now() + interval '1 minute' * power(2, least(embed_attempts + 1, 6))
+			 WHERE tenant_id = $1 AND user_id IS NOT DISTINCT FROM $2::uuid AND id = $3::uuid AND embedding IS NULL`,
+			scope.TenantID, userArg(scope), id)
+		return err
+	})
+}
+
 // FactStatement reads the text of one live fact inside the tenant scope.
 func (s *Store) FactStatement(ctx context.Context, scope domain.Scope, factID string) (string, error) {
 	var stmt string
@@ -139,14 +166,14 @@ var ErrVectorsPresent = errors.New("deployment already holds vectors for another
 // `vector` type; a wider column could not keep facts_embedding_idx.
 const MaxIndexedDim = 2000
 
-// vectorTables are the four tables with an `embedding vector(N)` column. Their
+// vectorTables are the tables with an `embedding vector(N)` column. Their
 // width is one deployment-wide setting recorded in index_meta.
-var vectorTables = []string{"memory_facts", "entities", "skills", "procedures"}
+var vectorTables = []string{"memory_facts", "entities", "skills", "procedures", "decisions"}
 
 // IndexInit is the outcome of SetIndexMeta.
 type IndexInit struct {
 	Version int64
-	// Altered is true when the four vector columns, their indexes and the
+	// Altered is true when the vector columns, their indexes and the
 	// dependent view were rebuilt at the new width.
 	Altered bool
 	// Cleared counts the vectors dropped by a reset.
@@ -160,7 +187,7 @@ type IndexInit struct {
 //     a server cannot start between the check and the DDL;
 //   - it refuses when vectors exist for another model or width unless reset is
 //     true, because old and new vectors would not be comparable;
-//   - when any of the four columns has another width it drops the indexes on
+//   - when any of the columns has another width it drops the indexes on
 //     those columns and the v_active_facts view, alters the columns, and
 //     recreates both from their captured definitions, grants and options.
 func (a *Admin) SetIndexMeta(ctx context.Context, model string, dim int, reset bool) (IndexInit, error) {
@@ -195,7 +222,7 @@ func (a *Admin) SetIndexMeta(ctx context.Context, model string, dim int, reset b
 	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '10s'`); err != nil {
 		return out, err
 	}
-	if _, err := tx.Exec(ctx, `LOCK TABLE onemem.memory_facts, onemem.entities, onemem.skills, onemem.procedures IN ACCESS EXCLUSIVE MODE`); err != nil {
+	if _, err := tx.Exec(ctx, `LOCK TABLE onemem.memory_facts, onemem.entities, onemem.skills, onemem.procedures, onemem.decisions IN ACCESS EXCLUSIVE MODE`); err != nil {
 		return out, fmt.Errorf("lock vector tables: %w", err)
 	}
 
@@ -223,7 +250,8 @@ func (a *Admin) SetIndexMeta(ctx context.Context, model string, dim int, reset b
 		SELECT EXISTS (SELECT 1 FROM onemem.memory_facts WHERE embedding IS NOT NULL)
 		    OR EXISTS (SELECT 1 FROM onemem.entities     WHERE embedding IS NOT NULL)
 		    OR EXISTS (SELECT 1 FROM onemem.skills       WHERE embedding IS NOT NULL)
-		    OR EXISTS (SELECT 1 FROM onemem.procedures   WHERE embedding IS NOT NULL)`).
+		    OR EXISTS (SELECT 1 FROM onemem.procedures   WHERE embedding IS NOT NULL)
+		    OR EXISTS (SELECT 1 FROM onemem.decisions    WHERE embedding IS NOT NULL)`).
 		Scan(&withVectors); err != nil {
 		return out, err
 	}
@@ -231,6 +259,12 @@ func (a *Admin) SetIndexMeta(ctx context.Context, model string, dim int, reset b
 	if withVectors && changes && !reset {
 		return out, fmt.Errorf("%w (index_meta: %s, %d dimensions); pass --reset-embeddings to clear them and re-embed",
 			ErrVectorsPresent, curModel, curDim)
+	}
+	// What the previous configuration could not embed, this one may.
+	for _, t := range deferrable {
+		if _, err := tx.Exec(ctx, `UPDATE onemem.`+t+` SET embed_attempts = 0, embed_after = NULL WHERE embed_after IS NOT NULL`); err != nil {
+			return out, fmt.Errorf("requeue %s: %w", t, err)
+		}
 	}
 	if reset {
 		for _, t := range vectorTables {
@@ -301,7 +335,7 @@ func vectorColumnWidths(ctx context.Context, tx pgx.Tx) (map[string]int, error) 
 	return out, nil
 }
 
-// alterVectorWidth rebuilds the four columns at width dim. PostgreSQL refuses
+// alterVectorWidth rebuilds the vector columns at width dim. PostgreSQL refuses
 // to change a column type under a view that selects it, and the HNSW index is
 // tied to the width, so both are captured, dropped and recreated from their
 // own catalog definitions (including grants and view options) in the caller's

@@ -77,8 +77,9 @@ func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
 
 func (s *Store) Close() { s.pool.Close() }
 
-// withTenant runs fn in a transaction whose onemem.tenant_id GUC is set
-// locally; RLS policies read that value for every statement.
+// withTenant runs fn in a transaction whose onemem.tenant_id and onemem.groups
+// GUCs are set locally. RLS policies read the first for every statement; registry
+// reads take the asserted groups of the caller from the second.
 func (s *Store) withTenant(ctx context.Context, scope domain.Scope, fn func(pgx.Tx) error) error {
 	if scope.TenantID == "" {
 		return errors.New("store: empty tenant scope")
@@ -88,7 +89,8 @@ func (s *Store) withTenant(ctx context.Context, scope domain.Scope, fn func(pgx.
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "SELECT set_config('onemem.tenant_id', $1, true)", scope.TenantID); err != nil {
+	if _, err := tx.Exec(ctx, "SELECT set_config('onemem.tenant_id', $1, true), set_config('onemem.groups', $2, true)",
+		scope.TenantID, string(scope.Groups)); err != nil {
 		return fmt.Errorf("set tenant context: %w", err)
 	}
 	if err := fn(tx); err != nil {

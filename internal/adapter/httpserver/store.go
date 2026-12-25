@@ -16,9 +16,11 @@ import (
 type Store interface {
 	recall.Store
 	memory.CompactionStore
+	AppendEvents(ctx context.Context, s domain.Scope, evs []event.Event, replay bool) (domain.Receipt, error)
 	memory.EpisodeStore
 	export.Store
 	scimDirectory
+	DelegatedUser(ctx context.Context, tenantID, serviceID, ref string) (string, error)
 
 	Ping(ctx context.Context) error
 	SchemaVersion(ctx context.Context) (int, error)
@@ -26,6 +28,9 @@ type Store interface {
 	SessionEvents(ctx context.Context, s domain.Scope, q domain.TimelineQuery) ([]event.Event, error)
 	SessionRuns(ctx context.Context, s domain.Scope, q domain.TimelineQuery) ([]domain.RunSummary, error)
 	Forget(ctx context.Context, s domain.Scope, sel domain.ForgetSelector, dryRun bool) (domain.ForgetResult, error)
+	RecallTraces(ctx context.Context, s domain.Scope, q domain.RecallTraceQuery) ([]domain.RecallTrace, error)
+	RecallTrace(ctx context.Context, s domain.Scope, id string) (domain.RecallTrace, error)
+	SaveRecallFeedback(ctx context.Context, s domain.Scope, traceID string, itemIDs []string, verdict string) error
 	InsertAudit(ctx context.Context, s domain.Scope, action, targetType, targetID string, detail map[string]any) error
 	PutProfile(ctx context.Context, s domain.Scope, in domain.ProfileInput) (domain.Profile, error)
 	ListEpisodes(ctx context.Context, s domain.Scope, q domain.EpisodeQuery) ([]domain.Episode, error)
@@ -47,9 +52,9 @@ type Store interface {
 // scimDirectory manages the human users of one tenant for an identity provider.
 type scimDirectory interface {
 	TenantBySlug(ctx context.Context, slug string) (string, error)
-	ListScimUsers(ctx context.Context, tenantID string) ([]domain.ScimUser, error)
+	ListScimUsers(ctx context.Context, tenantID string, q domain.ScimQuery) (users []domain.ScimUser, total int, err error)
 	ScimUserByID(ctx context.Context, tenantID, id string) (domain.ScimUser, error)
-	CreateScimUser(ctx context.Context, tenantID, externalID, userName, issuer string) (domain.ScimUser, error)
+	CreateScimUser(ctx context.Context, tenantID, issuer, externalID, userName string, active bool) (domain.ScimUser, error)
 	UpdateScimUser(ctx context.Context, tenantID, id, userName string, active bool) (domain.ScimUser, error)
 	DisableScimUser(ctx context.Context, tenantID, id string) error
 }

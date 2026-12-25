@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/huu-quyet/onemem/internal/adapter/auth"
@@ -43,18 +44,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	defer span.End()
 	r = r.WithContext(ctx)
 	p, _ := auth.FromContext(r.Context())
-	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
 
 	var req eventsRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeError(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds limit")
-			return
-		}
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
+	if !s.decodeBody(w, r, &req) {
 		return
 	}
 	if len(req.Events) == 0 {
@@ -71,7 +63,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	evs := make([]event.Event, 0, len(req.Events))
 	needsCurate := false
 	for i, raw := range req.Events {
-		ev, err := event.Parse(raw, event.Options{Replay: replay, Now: now})
+		ev, err := event.Parse(completeEnvelope(raw, p, now), event.Options{Replay: replay, Now: now})
 		if err != nil {
 			var ve *event.Error
 			if errors.As(err, &ve) {
@@ -132,6 +124,64 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// completeEnvelope fills what the credential and the clock already say, so a
+// client need not know its own tenant and user ids: a service that delegates
+// knows its users by their external refs only. What the client did send stays,
+// and is checked like before.
+func completeEnvelope(raw json.RawMessage, p auth.Principal, now time.Time) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return raw // event.Parse says what is wrong.
+	}
+	agentID := firstNonEmpty(p.AgentID, defaultMemoriesAgent)
+	var own string
+	if json.Unmarshal(fields["agent_id"], &own) == nil && own != "" {
+		agentID = own
+	}
+	missing := false
+	for name, value := range map[string]any{
+		"tenant_id":  p.TenantID,
+		"user_id":    p.UserID,
+		"agent_id":   agentID,
+		"ts":         now.Format(time.RFC3339Nano),
+		"provenance": event.Provenance{Adapter: agentID + "/events"},
+	} {
+		// A client with typed structs sends "" for what it does not know.
+		if have := string(fields[name]); have != "" && have != `""` && have != "null" {
+			continue
+		}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return raw
+		}
+		fields[name], missing = encoded, true
+	}
+	if !missing {
+		return raw
+	}
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+// serviceKey names the service that sent an event on behalf of the user.
+const serviceKey = "x-exp.service_id"
+
+// stampService records who really sent the event. It is the hub's statement, so
+// a value the client sent is dropped.
+func stampService(ev *event.Event, p auth.Principal) {
+	delete(ev.Extra, serviceKey)
+	if p.ServiceID == "" {
+		return
+	}
+	if ev.Extra == nil {
+		ev.Extra = map[string]json.RawMessage{}
+	}
+	ev.Extra[serviceKey] = json.RawMessage(strconv.Quote(p.ServiceID))
+}
+
 // commitFailure is a store error mapped to its HTTP status and API code.
 type commitFailure struct {
 	status        int
@@ -143,12 +193,19 @@ type commitFailure struct {
 // extraction and episode projection. Callers have already parsed each event
 // through event.Parse and checked tenant, user and scopes.
 func (s *Server) commitEvents(r *http.Request, p auth.Principal, evs []event.Event, replay bool, now time.Time) (writeReceipt, *commitFailure) {
-	scope := domain.Scope{TenantID: p.TenantID, UserID: p.UserID, AgentID: p.AgentID}
+	scope := scopeOf(p)
+	for i := range evs {
+		stampService(&evs[i], p)
+	}
 	receipt, err := s.store.AppendEvents(r.Context(), scope, evs, replay)
 	if err != nil {
 		switch {
 		case errors.Is(err, domain.ErrSeqConflict):
 			return writeReceipt{}, &commitFailure{http.StatusConflict, "seq_conflict", "seq already exists for the session"}
+		case errors.Is(err, domain.ErrEventConflict):
+			return writeReceipt{}, &commitFailure{http.StatusConflict, "event_id_conflict", "an event id is already stored with different content"}
+		case errors.Is(err, domain.ErrMixedSessions):
+			return writeReceipt{}, &commitFailure{http.StatusBadRequest, "invalid_request", "all events of a batch must belong to one session"}
 		case errors.Is(err, domain.ErrUnknownSession):
 			return writeReceipt{}, &commitFailure{http.StatusConflict, "session_mismatch", "session does not exist; send session_start first"}
 		case errors.Is(err, domain.ErrSessionMismatch):

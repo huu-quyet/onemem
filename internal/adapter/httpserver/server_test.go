@@ -77,7 +77,7 @@ type fixtureEvent struct {
 // claudeFixtures returns the nine events of the Claude Code session, seq order.
 func claudeFixtures(t *testing.T) []fixtureEvent {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join("..", "..", "..", "docs", "fixtures", "*.json"))
+	paths, err := filepath.Glob(filepath.Join("..", "..", "..", "api", "fixtures", "*.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,6 +291,25 @@ func TestEventsRejectForeignTenant(t *testing.T) {
 	}
 }
 
+func TestEventsFillWhatTheCredentialSays(t *testing.T) {
+	ts := newTestServer(t)
+	var start map[string]any
+	if err := json.Unmarshal(claudeFixtures(t)[0].raw, &start); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"tenant_id", "user_id", "agent_id", "ts", "provenance"} {
+		delete(start, name)
+	}
+	if resp, out := postEventsJSON(t, ts, map[string]any{"events": []any{start}}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d: %v", resp.StatusCode, out)
+	}
+	// What is not known from the credential is still required.
+	delete(start, "session_id")
+	if resp, out := postEventsJSON(t, ts, map[string]any{"events": []any{start}}); resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("no session_id: status %d: %v", resp.StatusCode, out)
+	}
+}
+
 func TestHealthReadyAndForgetRoute(t *testing.T) {
 	ts := newTestServer(t)
 
@@ -305,8 +324,9 @@ func TestHealthReadyAndForgetRoute(t *testing.T) {
 		}
 	}
 
+	// Nothing is stored yet. A 200 here would read as "forgotten" to the caller.
 	resp, out := postJSON(t, ts, "/v1/forget", map[string]any{"selector": map[string]any{"session_id": claudeSession}, "dry_run": true})
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("forget status %d: %v", resp.StatusCode, out)
 	}
 }

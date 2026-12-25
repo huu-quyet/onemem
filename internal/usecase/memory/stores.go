@@ -9,13 +9,20 @@ import (
 
 // CompactionStore is what a session compaction reads and writes.
 type CompactionStore interface {
-	AppendEvents(ctx context.Context, s domain.Scope, evs []event.Event, replay bool) (domain.Receipt, error)
-	BumpCold(ctx context.Context, s domain.Scope, n int64) error
 	Epochs(ctx context.Context, s domain.Scope) (cold, hot int64, err error)
 	EventsBySession(ctx context.Context, s domain.Scope, sessionID string) ([]event.Event, error)
 	GetSession(ctx context.Context, s domain.Scope, sessionID string) (domain.Session, error)
-	MaxCompactionGeneration(ctx context.Context, s domain.Scope, sessionID string) (int, error)
-	WithSessionLock(ctx context.Context, s domain.Scope, sessionID string, fn func() error) error
+	WithSessionLock(ctx context.Context, s domain.Scope, sessionID string, fn func(CompactionTx) error) error
+}
+
+// CompactionTx is what runs while the session is locked. It works on the
+// transaction that holds the lock: a second pooled connection per lock holder
+// would let a few concurrent compactions exhaust the pool and stop the server.
+type CompactionTx interface {
+	AppendEvents(ctx context.Context, evs []event.Event) error
+	BumpCold(ctx context.Context) error
+	EventsBySession(ctx context.Context, sessionID string) ([]event.Event, error)
+	MaxCompactionGeneration(ctx context.Context, sessionID string) (int, error)
 }
 
 // RegistryStore searches skills and procedures and moves them through their

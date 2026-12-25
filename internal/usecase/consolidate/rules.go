@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/huu-quyet/onemem/internal/domain"
+	"github.com/huu-quyet/onemem/internal/domain/policy"
 	"github.com/huu-quyet/onemem/internal/usecase/extract"
 )
 
@@ -51,7 +52,7 @@ type Rules struct {
 
 // DefaultRules keeps every candidate pending until someone approves it.
 func DefaultRules() Rules {
-	return Rules{AutoAccept: false, MinConfidence: 0.9}
+	return Rules{AutoAccept: false, MinConfidence: policy.DefaultAutoAcceptConfidence}
 }
 
 // Decide reports what should happen to one pending candidate and why. The reason
@@ -97,8 +98,9 @@ func FactKind(kind string) (string, bool) {
 	}
 }
 
-// Fact builds the memory to write for one candidate.
-func Fact(c domain.Candidate, now time.Time) (domain.FactInput, error) {
+// Fact builds the memory to write for one candidate. ValidFrom stays zero when
+// the candidate names no time: the store then takes the time of its sources.
+func Fact(c domain.Candidate) (domain.FactInput, error) {
 	kind, ok := FactKind(c.Kind)
 	if !ok {
 		return domain.FactInput{}, fmt.Errorf("consolidate: unknown candidate kind %q", c.Kind)
@@ -113,7 +115,7 @@ func Fact(c domain.Candidate, now time.Time) (domain.FactInput, error) {
 	if statement == "" {
 		return domain.FactInput{}, fmt.Errorf("consolidate: candidate %s has no statement", c.ID)
 	}
-	validFrom := now
+	var validFrom time.Time
 	if p.ValidFrom != "" {
 		if t, err := time.Parse(time.RFC3339Nano, p.ValidFrom); err == nil {
 			validFrom = t

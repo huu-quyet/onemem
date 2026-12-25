@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+
 	"github.com/huu-quyet/onemem/internal/domain"
 	"github.com/huu-quyet/onemem/internal/domain/llm"
 	"github.com/huu-quyet/onemem/internal/domain/policy"
@@ -21,6 +23,20 @@ func NewExtractor(pol policy.Policy, chatter llm.Chatter, embedder llm.Embedder)
 		DedupeThreshold:    extractThreshold(pol, func(p *policy.ExtractPolicy) *float64 { return p.DedupeThreshold }),
 		NoveltyThreshold:   extractThreshold(pol, func(p *policy.ExtractPolicy) *float64 { return p.NoveltyThreshold }),
 	})
+}
+
+// extractSettings follows the policy of each job's tenant and project. Extractors
+// are cheap to build: they hold the shared model clients and a few numbers.
+func extractSettings(policies *policy.Resolver, chatter llm.Chatter, embedder llm.Embedder) func(context.Context, domain.Scope) consolidate.Settings {
+	return func(ctx context.Context, scope domain.Scope) consolidate.Settings {
+		resolved := policies.ForScope(ctx, scope.TenantID, scope.ScopeKey)
+		return consolidate.Settings{
+			Extractor: NewExtractor(resolved.Policy, chatter, embedder),
+			Rules:     ExtractRules(resolved.Policy),
+			Disabled:  !resolved.Policy.Capture.ExtractEnabled,
+			Version:   resolved.Version,
+		}
+	}
 }
 
 // extractBudget reads the per-user daily token budget for extraction. Zero means

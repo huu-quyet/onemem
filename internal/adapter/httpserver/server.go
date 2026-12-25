@@ -20,7 +20,7 @@ import (
 	"github.com/huu-quyet/onemem/internal/usecase/retrieve"
 )
 
-// Server is the P0 HTTP surface. It holds no per-request state.
+// Server is the HTTP surface. It holds no per-request state.
 type Server struct {
 	cfg         config.Config
 	store       Store
@@ -111,11 +111,22 @@ func (s *Server) WithTenantPolicies(src policy.TenantSource, ttl time.Duration) 
 	return s
 }
 
+// Policies is the resolver behind every request, for the workers that follow the
+// same policies.
+func (s *Server) Policies() *policy.Resolver { return s.policies }
+
 // WithMetrics records recall latency, ingest counts and cache hits. A nil
 // Metrics keeps every call site a no-op, which is the default.
 func (s *Server) WithMetrics(m *metrics.Metrics) *Server {
 	s.metrics = m
 	s.recall.OnCacheHit = m.CacheHit
+	return s
+}
+
+// WithRecallTraces stores what each recall returned and accepts feedback on it.
+// The caller runs the log.
+func (s *Server) WithRecallTraces(log *recall.TraceLog) *Server {
+	s.recall.Traces = log
 	return s
 }
 
@@ -145,6 +156,9 @@ func (s *Server) Handler() http.Handler {
 	v1.HandleFunc("POST /v1/events", s.requireScope("memory.write", s.handleEvents))
 	v1.HandleFunc("POST /v1/memories", s.requireScope("memory.write", s.handleMemories))
 	v1.HandleFunc("POST /v1/recall", s.requireScope("memory.read", s.handleRecall))
+	v1.HandleFunc("GET /v1/recalls", s.requireScope("memory.read", s.handleListRecalls))
+	v1.HandleFunc("GET /v1/recalls/{id}", s.requireScope("memory.read", s.handleGetRecall))
+	v1.HandleFunc("POST /v1/feedback", s.requireScope("memory.write", s.handleFeedback))
 	v1.HandleFunc("GET /v1/profile", s.requireScope("memory.read", s.handleGetProfile))
 	v1.HandleFunc("PUT /v1/profile", s.requireScope("memory.write", s.handlePutProfile))
 	v1.HandleFunc("POST /v1/forget", s.requireScope("memory.forget", s.idempotent("forget", s.handleForget)))
@@ -175,8 +189,10 @@ func (s *Server) Handler() http.Handler {
 	v1.HandleFunc("GET /v1/procedure_runs", s.requireScope("memory.read", s.handleListProcedureRuns))
 	v1.HandleFunc("POST /v1/procedure_runs/{id}/finish", s.requireScope("memory.write", s.handleFinishProcedureRun))
 
+	v1.HandleFunc("GET /v1/habits", s.requireScope("memory.read", s.handleHabits))
 	v1.HandleFunc("GET /v1/episodes", s.requireScope("memory.read", s.handleListEpisodes))
 	mux.Handle("/v1/", s.limitIP(s.authenticate(v1)))
+	mux.Handle("/mcp", s.limitIP(s.authenticate(s.mcpHandler(v1))))
 	if scimEnabled(s.cfg) {
 		// SCIM bearer checks run per request, so the endpoints sit behind the
 		// same pre-auth IP bucket as /v1 to keep token guessing rate limited.
@@ -188,18 +204,23 @@ func (s *Server) Handler() http.Handler {
 }
 
 // Drain waits for the background work a 2xx/202 response already accepted: the
-// episode rebuilds scheduled by POST /v1/events and the hub compactions queued
-// by POST /v1/compact. serve calls it on shutdown, after the listener stopped,
+// traces of the last recalls, the episode rebuilds scheduled by POST /v1/events
+// and the hub compactions queued by POST /v1/compact. serve calls it on shutdown, after the listener stopped,
 // so accepted work still lands before the store closes.
 func (s *Server) Drain(ctx context.Context) error {
+	s.recall.Traces.Flush(ctx)
 	if err := DrainEpisodeProjections(ctx); err != nil {
 		return err
 	}
 	return s.compactions.Wait(ctx)
 }
 
-// ListenAndServe runs until ctx is cancelled, then shuts down gracefully.
+// ListenAndServe runs until ctx is cancelled, then lets the requests in flight
+// finish within the shutdown timeout. They do not see ctx end: a write would be
+// cut off half way. What still runs after the timeout is cancelled.
 func (s *Server) ListenAndServe(ctx context.Context) error {
+	requests, cancelRequests := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelRequests()
 	srv := &http.Server{
 		Addr:              s.cfg.ListenAddr,
 		Handler:           s.Handler(),
@@ -207,7 +228,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       120 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
+		BaseContext:       func(net.Listener) context.Context { return requests },
 	}
 
 	errCh := make(chan error, 1)

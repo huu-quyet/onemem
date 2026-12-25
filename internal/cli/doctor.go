@@ -23,7 +23,7 @@ func newDoctorCmd() *cobra.Command {
 			if os.Getenv("ONEMEM_AUTH_MODE") == "" {
 				_ = os.Setenv("ONEMEM_AUTH_MODE", "embedded")
 			}
-			cfg, err := config.Load(config.Overrides{})
+			cfg, err := config.Load(config.Overrides{PolicyFile: cfgPath})
 			if err != nil {
 				return err
 			}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -17,6 +19,9 @@ import (
 // profile block budget is usually far smaller; this only stops a pathological
 // document before it reaches the store.
 const maxProfileTokens = 8000
+
+// maxProfileSources is the store's limit on cited events.
+const maxProfileSources = 128
 
 type profileView struct {
 	ID             string    `json:"id"`
@@ -51,9 +56,7 @@ func (s *Server) handleGetProfile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	profile, found, err := s.store.ActiveProfile(r.Context(), domain.Scope{
-		TenantID: p.TenantID, UserID: p.UserID, AgentID: agentID,
-	})
+	profile, found, err := s.store.ActiveProfile(r.Context(), scopeAs(p, agentID))
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal", "profile read failed")
 		return
@@ -75,15 +78,7 @@ func (s *Server) handlePutProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body profilePutRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeError(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds limit")
-			return
-		}
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+	if !s.decodeBody(w, r, &body) {
 		return
 	}
 	if body.TenantID != "" && body.TenantID != p.TenantID {
@@ -113,9 +108,17 @@ func (s *Server) handlePutProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	profile, err := s.store.PutProfile(r.Context(), domain.Scope{
-		TenantID: p.TenantID, UserID: p.UserID, AgentID: agentID,
-	}, domain.ProfileInput{
+	if len(body.SourceEventIDs) > maxProfileSources {
+		writeError(w, r, http.StatusBadRequest, "invalid_request",
+			fmt.Sprintf("source_event_ids holds at most %d ids", maxProfileSources))
+		return
+	}
+	if err := validateEventIDs(body.SourceEventIDs); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+
+	profile, err := s.store.PutProfile(r.Context(), scopeAs(p, agentID), domain.ProfileInput{
 		Content:        content,
 		Rendered:       rendered,
 		SourceEventIDs: body.SourceEventIDs,
@@ -124,11 +127,15 @@ func (s *Server) handlePutProfile(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, domain.ErrNotFound):
 			writeError(w, r, http.StatusNotFound, "not_found", "user not found")
+		case errors.Is(err, domain.ErrForgottenSource):
+			writeError(w, r, http.StatusConflict, "forgotten_source", "a source event was forgotten; build the profile again without it")
 		default:
-			writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+			slog.Error("put profile", "request_id", requestIDFrom(r.Context()), "err", err)
+			writeError(w, r, http.StatusInternalServerError, "internal", "could not store the profile")
 		}
 		return
 	}
+	s.audit(r, p, "profile.put", "profile", profile.ID, map[string]any{"version": profile.Version})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"profile":    profileFromStore(profile),
 		"request_id": requestIDFrom(r.Context()),

@@ -3,6 +3,7 @@ package httpserver
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/huu-quyet/onemem/internal/adapter/auth"
+	"github.com/huu-quyet/onemem/internal/domain"
 	"github.com/huu-quyet/onemem/internal/domain/event"
 	"github.com/huu-quyet/onemem/internal/platform/tracing"
 )
@@ -48,6 +50,9 @@ type memoriesRequest struct {
 	Content string `json:"content,omitempty"`
 	// Messages are recorded in order as conversation turns.
 	Messages []memoryMessage `json:"messages,omitempty"`
+	// Entities are what this turn really worked with. They are counted once per
+	// turn_id, or once per call without one, and feed the user's habits.
+	Entities []domain.Entity `json:"entities,omitempty"`
 	// Metadata is stored with every message as extra["x-metadata"].
 	Metadata map[string]any `json:"metadata,omitempty"`
 }
@@ -76,18 +81,9 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 	defer span.End()
 	r = r.WithContext(ctx)
 	p, _ := auth.FromContext(r.Context())
-	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
 
 	var req memoriesRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeError(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds limit")
-			return
-		}
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
+	if !s.decodeBody(w, r, &req) {
 		return
 	}
 	msgs := req.Messages
@@ -107,9 +103,20 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(req.Entities) > domain.MaxEntities {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", fmt.Sprintf("at most %d entities per call", domain.MaxEntities))
+		return
+	}
+	for i := range req.Entities {
+		if err := req.Entities[i].Normalize(); err != nil {
+			writeError(w, r, http.StatusBadRequest, "invalid_request", fmt.Sprintf("entities[%d]: %v", i, err))
+			return
+		}
+	}
+
 	agentID := firstNonEmpty(req.AgentID, p.AgentID, defaultMemoriesAgent)
 	hostSession := firstNonEmpty(strings.TrimSpace(req.SessionID), defaultMemoriesSession)
-	sessionID := memoriesSessionID(p.TenantID, p.UserID, agentID, hostSession)
+	sessionID := event.HostSessionID(p.TenantID, p.UserID, agentID, hostSession)
 	replay := r.Header.Get("X-OneMem-Replay") == "true"
 	now := time.Now().UTC()
 
@@ -128,17 +135,9 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 		prov.HostSessionID = hostSession
 	}
 	drafts := make([]event.Event, 0, len(msgs)+1)
-	// A fixed id per session makes the start a duplicate on every later call,
-	// so a session is opened once however many times the caller retains.
-	drafts = append(drafts, event.Event{
-		SchemaVersion: 1,
-		EventID:       event.DeterministicID("memories-session-start", p.TenantID, agentID, sessionID),
-		TenantID:      p.TenantID, UserID: p.UserID, AgentID: agentID, SessionID: sessionID,
-		Ts:         now.Format(time.RFC3339Nano),
-		Kind:       event.KindSessionStart,
-		Session:    &event.Session{Source: event.SourceStartup},
-		Provenance: prov,
-	})
+	start := event.HostSessionStart(p.TenantID, p.UserID, agentID, sessionID)
+	start.Ts, start.Provenance = now.Format(time.RFC3339Nano), prov
+	drafts = append(drafts, start)
 	for _, m := range msgs {
 		content := m.Content
 		id := event.NewUUIDv7()
@@ -163,6 +162,18 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 			ev.Extra = map[string]json.RawMessage{"x-metadata": metadata}
 		}
 		drafts = append(drafts, ev)
+	}
+	if len(req.Entities) > 0 {
+		raw, err := json.Marshal(req.Entities)
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, "invalid_request", "entities are not encodable")
+			return
+		}
+		last := &drafts[len(drafts)-1]
+		if last.Extra == nil {
+			last.Extra = map[string]json.RawMessage{}
+		}
+		last.Extra[domain.EntitiesKey] = raw
 	}
 
 	// Every derived envelope goes through event.Parse, the same schema, size
@@ -209,15 +220,6 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 		Accepted: out.Accepted, Duplicates: out.Duplicates, Rejected: out.Rejected,
 		ReceivedAt: out.ReceivedAt, RequestID: out.RequestID,
 	})
-}
-
-// memoriesSessionID maps a caller's session name to the hub session UUID. It
-// matches the Python SDK's session_uuid, so both surfaces land in one session.
-func memoriesSessionID(tenantID, userID, agentID, hostSession string) string {
-	if isUUID(hostSession) {
-		return strings.ToLower(hostSession)
-	}
-	return event.DeterministicID("session", tenantID, userID, agentID, hostSession)
 }
 
 func isUUID(s string) bool {

@@ -6,7 +6,7 @@ import (
 )
 
 // Error is a fail-closed authentication or authorization error with the stable
-// code and HTTP status from docs/identity-modes.md.
+// code and HTTP status listed in docs/identity-modes.md.
 type Error struct {
 	Code    string
 	Status  int

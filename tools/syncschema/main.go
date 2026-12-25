@@ -1,4 +1,4 @@
-// Command syncschema copies the event JSON schema from docs/ into the Go module,
+// Command syncschema copies the event JSON schema from api/ into the Go module,
 // which embeds it. It is the only writer of that copy.
 package main
 
@@ -19,7 +19,7 @@ func main() {
 	var (
 		write = flag.Bool("write", false, "write generated files")
 		check = flag.Bool("check", false, "fail if generated files are stale (default)")
-		docs  = flag.String("docs", "docs", "docs directory")
+		api   = flag.String("api", "api", "directory of the API contracts")
 		out   = flag.String("out", "internal", "module internal directory")
 	)
 	flag.Parse()
@@ -33,7 +33,7 @@ func main() {
 
 	targets := []target{
 		{
-			src: filepath.Join(*docs, "schemas", "event-v1.schema.json"),
+			src: filepath.Join(*api, "event-v1.schema.json"),
 			dst: filepath.Join(*out, "domain", "event", "schema", "event-v1.schema.json"),
 		},
 	}

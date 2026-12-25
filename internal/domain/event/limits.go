@@ -1,6 +1,6 @@
 package event
 
-// Contract limits from docs/event-envelope.md §1 and docs/api.md §Limits.
+// Contract limits, published in docs/api.md.
 const (
 	MaxEnvelopeBytes   = 8 * 1024
 	MaxContentBytes    = 256 * 1024

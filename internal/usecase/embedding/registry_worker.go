@@ -19,11 +19,15 @@ type RegistryStore interface {
 	ProcedureByID(ctx context.Context, s domain.Scope, id string) (domain.Procedure, error)
 	SetSkillEmbedding(ctx context.Context, s domain.Scope, id, model string, vec []float32) error
 	SetProcedureEmbedding(ctx context.Context, s domain.Scope, id, model string, vec []float32) error
+	DecisionByID(ctx context.Context, s domain.Scope, id string) (domain.Decision, error)
+	SetDecisionEmbedding(ctx context.Context, s domain.Scope, id, model string, vec []float32) error
+	DeferEmbedding(ctx context.Context, s domain.Scope, kind, id string) error
 	BumpCold(ctx context.Context, s domain.Scope, n int64) error
+	BumpHot(ctx context.Context, s domain.Scope, n int64) error
 }
 
-// RegistryWorker drains skill and procedure versions that lack a vector, so a
-// deployment with an embedder ranks registry rows by similarity. It follows the
+// RegistryWorker drains the decisions, skill and procedure versions that lack a
+// vector, so a deployment with an embedder ranks them by similarity. It follows the
 // fact worker's rules: coordinates from the queue, content read inside the
 // tenant scope, one guarded write per row, no request transaction.
 type RegistryWorker struct {
@@ -64,8 +68,7 @@ func (w *RegistryWorker) Backfill(ctx context.Context) (Result, error) {
 		if err := w.process(ctx, items, &res); err != nil {
 			return res, err
 		}
-		// Same reasoning as the fact worker: a pass that wrote nothing would
-		// get the same rows back. Run retries on its next tick.
+		// As in the fact worker: nothing written means a failing endpoint.
 		if res.Embedded == before {
 			return res, nil
 		}
@@ -100,8 +103,9 @@ type registryRow struct {
 	text string
 }
 
-// process handles one batch grouped by user, so the cold epoch (which keys the
-// skill and procedure caches) is bumped once per user.
+// process handles one batch grouped by user, so each epoch is bumped once per
+// user: the cold one keys the skill and procedure caches, the hot one the
+// recalled decisions.
 func (w *RegistryWorker) process(ctx context.Context, items []domain.RegistryWorkItem, res *Result) error {
 	byUser := make(map[domain.Scope][]domain.RegistryWorkItem, len(items))
 	var order []domain.Scope
@@ -125,27 +129,27 @@ func (w *RegistryWorker) process(ctx context.Context, items []domain.RegistryWor
 		for i, r := range rows {
 			texts[i] = r.text
 		}
-		vecs, err := w.emb.Embed(ctx, llm.KindDocument, texts)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			res.Failed += len(rows)
-			w.log.Warn("embed registry batch failed", "rows", len(rows), "err", err)
-			continue
-		}
-		var wrote int
-		for i, r := range rows {
-			if i >= len(vecs) || len(vecs[i]) == 0 {
+		var wrote, decisions int
+		for i, got := range embedAll(ctx, w.emb, texts) {
+			r := rows[i]
+			if got.failed {
 				res.Failed++
+				if err := w.store.DeferEmbedding(ctx, scope, r.kind, r.id); err != nil {
+					return fmt.Errorf("defer %s embedding %s: %w", r.kind, r.id, err)
+				}
+				continue
+			}
+			if got.vector == nil {
 				continue
 			}
 			var err error
 			switch r.kind {
 			case domain.RegistryKindSkill:
-				err = w.store.SetSkillEmbedding(ctx, scope, r.id, model, vecs[i])
+				err = w.store.SetSkillEmbedding(ctx, scope, r.id, model, got.vector)
 			case domain.RegistryKindProcedure:
-				err = w.store.SetProcedureEmbedding(ctx, scope, r.id, model, vecs[i])
+				err = w.store.SetProcedureEmbedding(ctx, scope, r.id, model, got.vector)
+			case domain.RegistryKindDecision:
+				err = w.store.SetDecisionEmbedding(ctx, scope, r.id, model, got.vector)
 			}
 			if err != nil {
 				if errors.Is(err, domain.ErrNotFound) {
@@ -154,11 +158,19 @@ func (w *RegistryWorker) process(ctx context.Context, items []domain.RegistryWor
 				return fmt.Errorf("write %s embedding %s: %w", r.kind, r.id, err)
 			}
 			wrote++
+			if r.kind == domain.RegistryKindDecision {
+				decisions++
+			}
 		}
 		res.Embedded += wrote
 		// A shared row belongs to no single user. Its embedding only changes which
 		// rows are selected, and the cold cache key names those.
-		if wrote > 0 && scope.UserID != "" {
+		if decisions > 0 {
+			if err := w.store.BumpHot(ctx, scope, 1); err != nil {
+				return fmt.Errorf("bump hot epoch: %w", err)
+			}
+		}
+		if wrote > decisions && scope.UserID != "" {
 			if err := w.store.BumpCold(ctx, scope, 1); err != nil {
 				return fmt.Errorf("bump cold epoch: %w", err)
 			}
@@ -198,6 +210,18 @@ func (w *RegistryWorker) read(ctx context.Context, scope domain.Scope, items []d
 				continue
 			}
 			text = domain.ProcedureEmbeddingText(p)
+		case domain.RegistryKindDecision:
+			d, err := w.store.DecisionByID(ctx, scope, it.ID)
+			if errors.Is(err, domain.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("read decision %s: %w", it.ID, err)
+			}
+			if d.Status != domain.DecisionAccepted && d.Status != domain.DecisionProposed {
+				continue
+			}
+			text = domain.DecisionEmbeddingText(d)
 		default:
 			w.log.Warn("unknown registry work kind", "kind", it.Kind, "id", it.ID)
 			continue

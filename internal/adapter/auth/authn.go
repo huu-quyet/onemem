@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/huu-quyet/onemem/internal/domain"
 	"github.com/huu-quyet/onemem/internal/domain/identity"
 	"github.com/huu-quyet/onemem/internal/platform/config"
 )
@@ -19,6 +20,12 @@ type Principal struct {
 	Scopes   []string
 	Mode     config.Mode
 	TokenID  string
+	// ServiceID is the service principal acting for UserID; empty when the user
+	// presented the credential.
+	ServiceID string
+	// Groups are the groups of UserID that the credential vouches for: a claim of
+	// the JWT, or the header of a service that acts for the user.
+	Groups domain.GroupRefs
 }
 
 // HasScope reports whether the principal holds a scope.
@@ -56,7 +63,7 @@ func FromContext(ctx context.Context) (Principal, bool) {
 	return p, ok
 }
 
-// P0 seed identities created by the canonical schema.
+// Seed identities created by the canonical schema.
 const (
 	SeedTenantID = "00000000-0000-0000-0000-000000000001"
 	SeedUserID   = "0190f3a2-7c4e-7b21-9d3a-5f6e7a8b9c02"

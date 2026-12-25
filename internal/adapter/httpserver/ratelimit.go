@@ -5,6 +5,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -109,6 +110,20 @@ func clientIP(r *http.Request, trusted []*net.IPNet) string {
 	return client.String()
 }
 
+// ipBucket is the key of an address. One IPv6 host is usually given a /64 and can
+// send from any address in it, so the whole network shares a bucket.
+func ipBucket(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || addr.Unmap().Is4() {
+		return ip
+	}
+	network, err := addr.WithZone("").Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return network.String()
+}
+
 func inNets(ip net.IP, nets []*net.IPNet) bool {
 	for _, n := range nets {
 		if n.Contains(ip) {
@@ -155,7 +170,7 @@ func (s *Server) limitIP(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ok, wait := s.ipLimiter.take(clientIP(r, s.trustedProxies), s.cfg.RateLimitIPRPS, float64(s.cfg.RateLimitIPBurst))
+		ok, wait := s.ipLimiter.take(ipBucket(clientIP(r, s.trustedProxies)), s.cfg.RateLimitIPRPS, float64(s.cfg.RateLimitIPBurst))
 		if !ok {
 			writeRateLimited(w, r, wait)
 			return

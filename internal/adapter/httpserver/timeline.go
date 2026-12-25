@@ -37,7 +37,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	rows, err := s.store.SearchSessions(r.Context(), domain.Scope{TenantID: p.TenantID, UserID: p.UserID}, q)
+	rows, err := s.store.SearchSessions(r.Context(), scopeAs(p, ""), q)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal", "could not list sessions")
 		return
@@ -63,6 +63,7 @@ func (s *Server) handleSessionEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	q.RunID = r.URL.Query().Get("run_id")
 	evs, err := s.store.SessionEvents(r.Context(), scope, q)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal", "could not read the session")
@@ -102,10 +103,10 @@ func (s *Server) handleSessionRuns(w http.ResponseWriter, r *http.Request) {
 // session is the caller's. It has answered the request when ok is false.
 func (s *Server) timelineRequest(w http.ResponseWriter, r *http.Request) (domain.Scope, domain.TimelineQuery, bool) {
 	p, _ := auth.FromContext(r.Context())
-	scope := domain.Scope{TenantID: p.TenantID, UserID: p.UserID}
+	scope := scopeAs(p, "")
 	params := r.URL.Query()
 	q := domain.TimelineQuery{
-		SessionID: r.PathValue("id"), TurnID: params.Get("turn_id"), RunID: params.Get("run_id"),
+		SessionID: r.PathValue("id"), TurnID: params.Get("turn_id"),
 		AfterSeq: -1, Limit: pageLimit(params),
 	}
 	if !domain.IsUUID(q.SessionID) {

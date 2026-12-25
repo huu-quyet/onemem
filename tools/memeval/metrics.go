@@ -18,14 +18,17 @@ import (
 //
 // Score grades an answerable question: 1 when answer states gold. Abstains
 // grades an unanswerable one: 1 when retrieved does not answer the question.
+// FreeOfOld grades an answer to a knowledge-update question that Score accepted:
+// 1 when it states no older or different value next to gold.
 type Judge interface {
 	Name() string
 	Score(ctx context.Context, question, gold, answer string) (float64, error)
 	Abstains(ctx context.Context, question, retrieved string) (float64, error)
+	FreeOfOld(ctx context.Context, question, gold, answer string) (float64, error)
 }
 
 // ErrJudgeUnavailable is returned by the none judge.
-var ErrJudgeUnavailable = errors.New("no judge configured: model-backed scoring requires an API key and is wired in Phase 3")
+var ErrJudgeUnavailable = errors.New("no judge configured: model-backed scoring requires an API key ")
 
 // NoneJudge records that judge-backed metrics were not measured.
 type NoneJudge struct{}
@@ -40,6 +43,11 @@ func (NoneJudge) Score(context.Context, string, string, string) (float64, error)
 
 // Abstains implements Judge.
 func (NoneJudge) Abstains(context.Context, string, string) (float64, error) {
+	return 0, ErrJudgeUnavailable
+}
+
+// FreeOfOld implements Judge.
+func (NoneJudge) FreeOfOld(context.Context, string, string, string) (float64, error) {
 	return 0, ErrJudgeUnavailable
 }
 
@@ -67,6 +75,10 @@ type instanceResult struct {
 	// JudgeFailed marks an instance whose grade could not be obtained (model
 	// error or an unparsable reply). It is counted, never scored as zero.
 	JudgeFailed bool `json:"judge_failed,omitempty"`
+	// OldFree is the FreeOfOld grade of an accepted knowledge-update answer,
+	// nil when it was not asked or failed.
+	OldFree       *float64 `json:"-"`
+	OldFreeFailed bool     `json:"old_free_failed,omitempty"`
 
 	// Degraded holds the degrade codes the hub returned for the measured
 	// recall (for example rerank_disabled or embed_timeout), so a run that
@@ -134,6 +146,8 @@ type runResult struct {
 	judgeScores []judgeScore
 	// judgeFailures counts failed grades per metric family.
 	judgeFailures map[string]int
+	oldFree       []float64
+	oldFreeFailed int
 }
 
 // embedCounts is how many rows the embedding workers wrote or failed.
@@ -198,6 +212,10 @@ type judgeSummary struct {
 	M2    *string `json:"m2_qa_accuracy"`
 	M5    *string `json:"m5_update_abstention"`
 	M6    *string `json:"m6_memoryagentbench"`
+	// OldFree is the share of accepted knowledge-update answers that state no
+	// old value. M5 accepts an answer that also states one, so it is reported
+	// apart; empty when no such answer was graded.
+	OldFree string `json:"knowledge_update_free_of_old_values,omitempty"`
 	// AbstentionEmpty is the judge-free companion of M5: the share of
 	// unanswerable questions for which the hub recalled nothing.
 	AbstentionEmpty string `json:"abstention_empty_result,omitempty"`
@@ -306,8 +324,8 @@ func judgeFamily(result instanceResult) string {
 	if result.Dataset == "memoryagentbench" {
 		return "M6"
 	}
-	// M5 covers knowledge update and abstention (docs/testing.md §15) and the
-	// skill/procedure hit set (phase 8 "M5 skill/procedure hit"); M2 is QA
+	// M5 covers knowledge update and abstention, and the
+	// skill/procedure hit set; M2 is QA
 	// accuracy over conversational datasets such as LongMemEval and LoCoMo.
 	if result.Abstain || result.Category == "knowledge-update" || result.Category == "skill-procedure" {
 		return "M5"
@@ -412,6 +430,12 @@ func buildRun(run int, results []instanceResult) runResult {
 		}
 	}
 	for _, result := range results {
+		if result.OldFree != nil {
+			rr.oldFree = append(rr.oldFree, *result.OldFree)
+		}
+		if result.OldFreeFailed {
+			rr.oldFreeFailed++
+		}
 		if result.JudgeFailed {
 			if rr.judgeFailures == nil {
 				rr.judgeFailures = map[string]int{}
@@ -472,12 +496,16 @@ func combine(runs []runResult, instances int, judgeName string) summary {
 		M2:    notMeasured(reason),
 		M5:    notMeasured(reason),
 		M6:    notMeasured(reason),
-		Note:  "M2/M5/M6 require a Judge implementation; P0 records only judge-free diagnostics.",
+		Note:  "M2/M5/M6 require a Judge implementation; this run records only judge-free diagnostics.",
 	}
 	if judgeName != "none" {
 		byFamily := map[string][]float64{}
 		failed := map[string]int{}
+		var oldFree []float64
+		oldFreeFailed := 0
 		for _, run := range runs {
+			oldFree = append(oldFree, run.oldFree...)
+			oldFreeFailed += run.oldFreeFailed
 			for _, js := range run.judgeScores {
 				byFamily[js.Family] = append(byFamily[js.Family], js.Score)
 			}
@@ -495,6 +523,9 @@ func combine(runs []runResult, instances int, judgeName string) summary {
 			M6:    familyValue("M6"),
 			Note:  "Judge scores are 0..1 means per metric family; raw answers stay out of the report.",
 		}
+		if len(oldFree)+oldFreeFailed > 0 {
+			s.Judge.OldFree = *familyMetric(oldFree, oldFreeFailed, "old-value", judgeName)
+		}
 	}
 	if len(runs) > 0 {
 		last := runs[len(runs)-1]
@@ -509,7 +540,7 @@ func combine(runs []runResult, instances int, judgeName string) summary {
 			if result.Empty {
 				empty++
 			}
-			if result.Category == "knowledge-update" {
+			if result.Category == "knowledge-update" && !result.Abstain {
 				ku++
 				if result.Top1HasAns {
 					kuHit++

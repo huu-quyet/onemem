@@ -45,6 +45,14 @@ func BuildEpisodes(scope Scope, evs []event.Event) []EpisodeInput {
 		if err != nil {
 			ts = time.Time{}
 		}
+		if ev.Privacy != nil && ev.Privacy.Redacted {
+			// Nothing is left to describe. A redacted request still ends the
+			// window before it, or its answers would join the wrong one.
+			if ev.Kind == event.KindTurn && ev.Role == event.RoleUser {
+				closeWindow(ts)
+			}
+			continue
+		}
 		if ev.Kind == event.KindTurn && ev.Role == event.RoleUser {
 			// A new user turn closes the previous window first: the turn that
 			// opens a window belongs to that window, never to the previous one.

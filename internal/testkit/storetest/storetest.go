@@ -145,8 +145,7 @@ func Run(t *testing.T, open Factory) {
 			t.Fatalf("append: %v", err)
 		}
 		// There is no seeded second tenant, so a foreign tenant must see an
-		// error rather than rows. This assertion is tightened in Phase 7 when
-		// tenant provisioning exists.
+		// error rather than rows.
 		if _, _, err := st.Epochs(ctx, other); err == nil {
 			t.Fatal("expected isolation error for unknown tenant")
 		}
@@ -213,7 +212,7 @@ func Run(t *testing.T, open Factory) {
 		}
 	})
 
-	t.Run("epoch bumps on close", func(t *testing.T) {
+	t.Run("epochs bump on forget", func(t *testing.T) {
 		st := open(t)
 		scope := scopeFor("claude-code")
 		evs := Fixtures(t)
@@ -228,16 +227,16 @@ func Run(t *testing.T, open Factory) {
 		if err != nil || len(hits) == 0 {
 			t.Fatalf("recall: %v (%d hits)", err, len(hits))
 		}
-		n, err := st.CloseFacts(ctx, scope, []string{hits[0].ID})
-		if err != nil || n != 1 {
-			t.Fatalf("close = %d,%v", n, err)
+		res, err := st.Forget(ctx, scope, domain.ForgetSelector{FactIDs: []string{hits[0].ID}}, false)
+		if err != nil || res.FactsClosed != 1 {
+			t.Fatalf("forget = %+v,%v", res, err)
 		}
 		cold2, hot2, err := st.Epochs(ctx, scope)
 		if err != nil {
 			t.Fatalf("epochs: %v", err)
 		}
-		if cold2 != cold {
-			t.Fatalf("cold epoch changed: %d -> %d", cold, cold2)
+		if cold2 != cold+1 {
+			t.Fatalf("cold epoch = %d, want %d", cold2, cold+1)
 		}
 		if hot2 != hot+1 {
 			t.Fatalf("hot epoch = %d, want %d", hot2, hot+1)
@@ -263,8 +262,8 @@ func Run(t *testing.T, open Factory) {
 		if hits[0].ValidTo != nil {
 			t.Fatalf("open fact has valid_to %v", hits[0].ValidTo)
 		}
-		if _, err := st.CloseFacts(ctx, scope, []string{hits[0].ID}); err != nil {
-			t.Fatalf("close: %v", err)
+		if _, err := st.Forget(ctx, scope, domain.ForgetSelector{FactIDs: []string{hits[0].ID}}, false); err != nil {
+			t.Fatalf("forget: %v", err)
 		}
 		hits, err = st.RecallFacts(ctx, scope, domain.Query{Text: "PostgreSQL", Limit: 5, ValidAt: &future})
 		if err != nil || len(hits) != 0 {
@@ -334,12 +333,17 @@ func Run(t *testing.T, open Factory) {
 		if _, err := st.AppendEvents(ctx, scope, evs, true); err != nil {
 			t.Fatalf("append: %v", err)
 		}
-		n, err := st.RedactEvents(ctx, scope, []string{evs[1].EventID})
-		if err != nil || n != 1 {
-			t.Fatalf("redact = %d,%v", n, err)
+		before, err := st.EventsBySession(ctx, scope, evs[0].SessionID)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if _, err := st.EventsBySession(ctx, scope, evs[0].SessionID); err != nil {
-			t.Fatalf("events after redact: %v", err)
+		res, err := st.Forget(ctx, scope, domain.ForgetSelector{EventIDs: []string{evs[1].EventID}}, false)
+		if err != nil || res.Tombstones != 1 {
+			t.Fatalf("forget = %+v,%v", res, err)
+		}
+		after, err := st.EventsBySession(ctx, scope, evs[0].SessionID)
+		if err != nil || len(after) != len(before) {
+			t.Fatalf("%d events after forget, want %d (%v)", len(after), len(before), err)
 		}
 	})
 
@@ -655,7 +659,14 @@ func Run(t *testing.T, open Factory) {
 			}
 		}
 		jobScope := domain.Scope{TenantID: claimed.TenantID, UserID: claimed.UserID, AgentID: scope.AgentID}
-		if err := st.FinishJob(ctx, jobScope, id, "done", map[string]any{"turns": 1}, ""); err != nil {
+		// A worker that lost its lease must not overwrite the one that has it.
+		if err := st.FinishJob(ctx, jobScope, id, "other", "failed", nil, "late"); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("finish without the lease = %v, want ErrNotFound", err)
+		}
+		if err := st.RetryJob(ctx, jobScope, id, "other", time.Now(), nil, "late"); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("retry without the lease = %v, want ErrNotFound", err)
+		}
+		if err := st.FinishJob(ctx, jobScope, id, "storetest", "done", map[string]any{"turns": 1}, ""); err != nil {
 			t.Fatalf("finish: %v", err)
 		}
 		claims, err = st.ClaimJobs(ctx, "third", "extract", 10, time.Minute)
@@ -755,7 +766,7 @@ func Fixtures(t *testing.T) []event.Event {
 	return chain
 }
 
-// fixtureDir walks up from the test working directory to docs/fixtures.
+// fixtureDir walks up from the test working directory to api/fixtures.
 func fixtureDir(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()
@@ -763,7 +774,7 @@ func fixtureDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	for i := 0; i < 8; i++ {
-		candidate := filepath.Join(dir, "docs", "fixtures")
+		candidate := filepath.Join(dir, "api", "fixtures")
 		if st, err := os.Stat(candidate); err == nil && st.IsDir() {
 			return candidate
 		}
@@ -773,6 +784,6 @@ func fixtureDir(t *testing.T) string {
 		}
 		dir = parent
 	}
-	t.Fatal("docs/fixtures not found above the test directory")
+	t.Fatal("api/fixtures not found above the test directory")
 	return ""
 }

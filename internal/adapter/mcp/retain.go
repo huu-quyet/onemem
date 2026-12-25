@@ -21,6 +21,7 @@ type retainMessage struct {
 type retainIn struct {
 	Content  string          `json:"content,omitempty" jsonschema:"a single user message; use messages for several"`
 	Messages []retainMessage `json:"messages,omitempty" jsonschema:"conversation messages in order"`
+	Session  string          `json:"session_id,omitempty" jsonschema:"your id of this conversation; memories with the same id are shown together"`
 }
 
 // retainOut reports what was stored.
@@ -30,7 +31,7 @@ type retainOut struct {
 }
 
 // addRetainTool registers retain: conversation messages recorded as turns. It
-// needs only memory.write, unlike note and decision, because a transcript is
+// needs only memory.write, unlike note and decide, because a transcript is
 // raw material: facts are extracted from it in the background and pass the
 // hub's candidate review before they are recalled as facts.
 func addRetainTool(srv *mcpsdk.Server, s *Server) {
@@ -61,7 +62,7 @@ func addRetainTool(srv *mcpsdk.Server, s *Server) {
 				return nil, retainOut{}, errors.New("every message needs content")
 			}
 		}
-		rec, sessionID, err := s.appendEvents(ctx, func(sessionID string) []onemem.Event {
+		rec, sessionID, err := s.appendEvents(ctx, in.Session, func(sessionID string) []onemem.Event {
 			out := make([]onemem.Event, 0, len(msgs))
 			for _, m := range msgs {
 				content := m.Content
@@ -76,6 +77,6 @@ func addRetainTool(srv *mcpsdk.Server, s *Server) {
 		if err != nil {
 			return nil, retainOut{}, scopeHint(err)
 		}
-		return nil, retainOut{Accepted: len(rec.Accepted), SessionID: sessionID}, nil
+		return nil, retainOut{Accepted: len(msgs) - len(rec.Rejected), SessionID: sessionID}, nil
 	})
 }

@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	// rerankP95Ceiling is the docs/testing.md §11 row "Recall p95 (rerank P2)".
+	// rerankP95Ceiling is the ceiling for recall p95 with a rerank stage.
 	rerankP95Ceiling = 150 * time.Millisecond
 	// localRerankSamples is the number of measured sequential recalls per series;
 	// p95 is the 95th ordered sample.
@@ -34,7 +34,7 @@ const (
 )
 
 // TestPerfRecallLocalRerank measures recall p95 with a real cross-encoder on
-// the docs/testing.md §11 corpus (10k turns, 2k notes, 200 entities, 50 skills,
+// the TestPerfRecall corpus (10k turns, 2k notes, 200 entities, 50 skills,
 // 50 procedures). It is opt-in because it needs a model server:
 //
 //	ONEMEM_PERF_LOCAL_RERANK=1 with ONEMEM_RERANK_* configured, and
@@ -116,7 +116,7 @@ func TestPerfRecallLocalRerank(t *testing.T) {
 		reranker.Model(), withRerank.Retrieval.Rerank.In(), withRerank.Retrieval.Rerank.Out(),
 		withRerank.Retrieval.Rerank.Timeout(), withRerank.Retrieval.Rerank.DocChars(), embedderName(embedder))
 
-	// The asserted series uses the §11 query of TestPerfRecall ("PostgreSQL"),
+	// The asserted series uses the query of TestPerfRecall ("PostgreSQL"),
 	// made distinct per sample by a note number so no layer can serve a cached
 	// answer. The broad series asks multi-term questions whose common words
 	// ("number", "conversation", "history") occur in every synthetic event; it
@@ -130,8 +130,8 @@ func TestPerfRecallLocalRerank(t *testing.T) {
 		return fmt.Sprintf("what was conversation history number %d about", (i*131)%perfTurns)
 	}
 	off, on := measureLocalPair(t, plain, reranked, "section11", section11)
-	t.Logf("§11 query, recall without rerank: p50=%v p95=%v degraded=%v", off.p50, off.p95, off.degraded)
-	t.Logf("§11 query, recall with rerank:    p50=%v p95=%v degraded=%v", on.p50, on.p95, on.degraded)
+	t.Logf("TestPerfRecall query, recall without rerank: p50=%v p95=%v degraded=%v", off.p50, off.p95, off.degraded)
+	t.Logf("TestPerfRecall query, recall with rerank:    p50=%v p95=%v degraded=%v", on.p50, on.p95, on.degraded)
 	broadOff, broadOn := measureLocalPair(t, plain, reranked, "broad", broad)
 	t.Logf("broad query (not asserted), without rerank: p50=%v p95=%v degraded=%v", broadOff.p50, broadOff.p95, broadOff.degraded)
 	t.Logf("broad query (not asserted), with rerank:    p50=%v p95=%v degraded=%v", broadOn.p50, broadOn.p95, broadOn.degraded)

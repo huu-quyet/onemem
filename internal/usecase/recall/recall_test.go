@@ -20,15 +20,28 @@ var alice = domain.Scope{TenantID: "acme", UserID: "alice", AgentID: "planner", 
 // nil embedded interface.
 type fakeStore struct {
 	recall.Store
-	cold, hot   int64
-	facts       []domain.FactHit
-	factReads   int
+	cold, hot int64
+	journal   int64
+	facts     []domain.FactHit
+	factReads int
+	// lessonReads counts reads of the lesson source.
+	lessonReads int
 	failure     error
-	skillsByAsk map[string]domain.Skill
+	decisions   []domain.DecisionHit
+	// decisionQuery is the last register query; nil when the register was not read.
+	decisionQuery *domain.Query
+	skillsByAsk   map[string]domain.Skill
+	habits        []domain.Habit
+	habitQuery    *domain.HabitQuery
 }
 
-func (f *fakeStore) Epochs(context.Context, domain.Scope) (int64, int64, error) {
-	return f.cold, f.hot, nil
+func (f *fakeStore) Habits(_ context.Context, _ domain.Scope, q domain.HabitQuery) ([]domain.Habit, error) {
+	f.habitQuery = &q
+	return f.habits, nil
+}
+
+func (f *fakeStore) CacheVersions(context.Context, domain.Scope) (domain.CacheVersions, error) {
+	return domain.CacheVersions{Cold: f.cold, Hot: f.hot, Journal: f.journal}, nil
 }
 func (f *fakeStore) IndexMeta(context.Context) (domain.IndexMeta, error) {
 	return domain.IndexMeta{Version: 1}, nil
@@ -45,6 +58,14 @@ func (f *fakeStore) RecallFactsGraph(context.Context, domain.Scope, domain.Query
 }
 func (f *fakeStore) RecallEvents(context.Context, domain.Scope, domain.Query) ([]domain.EventHit, error) {
 	return nil, nil
+}
+func (f *fakeStore) RecallLessons(context.Context, domain.Scope, domain.Query) ([]domain.LessonHit, error) {
+	f.lessonReads++
+	return nil, nil
+}
+func (f *fakeStore) RecallDecisions(_ context.Context, _ domain.Scope, q domain.Query) ([]domain.DecisionHit, error) {
+	f.decisionQuery = &q
+	return f.decisions, nil
 }
 func (f *fakeStore) SearchProcedures(context.Context, domain.Scope, domain.RegistryQuery, string, []float32) ([]domain.ProcedureHit, error) {
 	return nil, nil

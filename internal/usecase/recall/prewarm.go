@@ -9,7 +9,7 @@ import (
 )
 
 // prewarmQueries is how many of the user's recent queries are replayed when a
-// session starts (context-pipeline.md §5.4).
+// session starts.
 const prewarmQueries = 3
 
 // Cached reports whether warming anything is worthwhile.
@@ -23,10 +23,12 @@ func (s *Service) Prewarm(ctx context.Context, scope domain.Scope, resolved poli
 		budget := resolved.Policy.Context.RecallBudgetTokens
 		in := assemble.Input{Policy: resolved.Policy}
 		in.Policy.Context.MaxInputTokens = budget
-		if profile, ok, err := s.Store.ActiveProfile(ctx, scope); err == nil && ok {
-			in.Profile = profile.Rendered
+		profile, _, err := s.Store.ActiveProfile(ctx, scope)
+		if err != nil {
+			return
 		}
-		s.coldBlocks(ctx, snap, budget, in)
+		in.Profile = profile.Rendered
+		s.coldBlocks(ctx, snap, budget, profile.ID, in)
 	}
 	if s.Caches.Items == nil {
 		return

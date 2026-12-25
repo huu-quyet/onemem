@@ -3,7 +3,7 @@
 // The hub has no LLM on the request path except the optional query embedding
 // and rerank calls, so this package stays small: one OpenAI-compatible wire
 // client, capability-aware, with the process-plane configuration in Settings.
-// Policy never carries credentials or tuning parameters (configuration.md §5).
+// Policy never carries credentials or tuning parameters.
 package modelclient
 
 import "time"
@@ -13,6 +13,14 @@ type Settings struct {
 	BaseURL string
 	Model   string
 	APIKey  string
+	// AuthHeader carries the key as it is; empty means a bearer token. Headers
+	// go out with every request.
+	AuthHeader string
+	Headers    map[string]string
+
+	// Path and Format describe an embedding endpoint that is not OpenAI-shaped.
+	Path   string
+	Format string
 
 	Dim int
 	// SendDimensions asks the server for Dim-wide vectors. Turn it off for a

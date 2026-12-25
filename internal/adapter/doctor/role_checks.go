@@ -38,7 +38,9 @@ func readSessionRole(ctx context.Context, conn *pgx.Conn) (sessionRole, error) {
 		       EXISTS (SELECT 1 FROM pg_class c
 		                 JOIN pg_namespace n ON n.oid = c.relnamespace
 		                WHERE n.nspname = 'onemem' AND c.relkind IN ('r', 'p')
-		                  AND pg_has_role(r.oid, c.relowner, 'MEMBER')),
+		                  AND pg_has_role(r.oid, c.relowner, 'MEMBER'))
+		       OR EXISTS (SELECT 1 FROM pg_roles o WHERE o.rolname = 'onemem_owner'
+		                  AND pg_has_role(r.oid, o.oid, 'MEMBER')),
 		       EXISTS (SELECT 1 FROM pg_roles a WHERE a.rolname = 'onemem_app'
 		                  AND pg_has_role(r.oid, a.oid, 'MEMBER')),
 		       EXISTS (SELECT 1 FROM pg_roles o WHERE o.rolname = 'onemem_readonly'

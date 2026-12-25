@@ -17,6 +17,13 @@ var ErrNotFound = errors.New("identity not found")
 // ErrConflict means a unique constraint raced; retrying once is safe.
 var ErrConflict = errors.New("identity conflict")
 
+var (
+	// ErrNotService means the caller is not an enabled service principal.
+	ErrNotService = errors.New("identity is not a service principal")
+	// ErrDisabled means the user exists and may not be used.
+	ErrDisabled = errors.New("identity is disabled")
+)
+
 // Token is one API token, resolved by prefix.
 type Token struct {
 	ID             string
@@ -38,6 +45,10 @@ type Link struct {
 	TenantDisabled bool
 	UserDisabled   bool
 }
+
+// JITRef is the external_ref of a user made on first login (jit_provision). The
+// issuer is part of it, so two issuers with the same subject never share a user.
+func JITRef(issuer, subject string) string { return issuer + "#" + subject }
 
 // Directory resolves identities for the configured auth mode.
 type Directory interface {

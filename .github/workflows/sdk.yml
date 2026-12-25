@@ -8,9 +8,12 @@ on:
       - "internal/adapter/httpserver/**"
       - "internal/domain/event/**"
       - "internal/adapter/mcp/**"
+      - "internal/adapter/postgres/**"
+      - "internal/usecase/**"
       - "cmd/**"
       - "test/conformance/**"
-      - "docs/openapi.yaml"
+      - "tools/tsgen/**"
+      - "api/openapi.yaml"
       - "docs/api.md"
       - "go.mod"
       - "go.sum"
@@ -22,9 +25,12 @@ on:
       - "internal/adapter/httpserver/**"
       - "internal/domain/event/**"
       - "internal/adapter/mcp/**"
+      - "internal/adapter/postgres/**"
+      - "internal/usecase/**"
       - "cmd/**"
       - "test/conformance/**"
-      - "docs/openapi.yaml"
+      - "tools/tsgen/**"
+      - "api/openapi.yaml"
       - "docs/api.md"
       - "go.mod"
       - "go.sum"
@@ -114,7 +120,7 @@ jobs:
         working-directory: sdk/python
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[test]"
+          python -m pip install -e ".[test,langchain]"
       - name: build the onemem binary
         env:
           CGO_ENABLED: "0"
@@ -124,6 +130,58 @@ jobs:
         env:
           ONEMEM_BIN: ${{ runner.temp }}/onemem
         run: python -m pytest -q -rs
+
+  typescript-sdk:
+    name: typescript sdk
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: onemem_test
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d onemem_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      ONEMEM_TEST_PG_DSN: postgres://postgres:test@localhost:55433/onemem_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: generated types match the spec
+        run: go run ./tools/tsgen -check
+      - name: build the onemem binary
+        env:
+          CGO_ENABLED: "0"
+        run: go build -o "$RUNNER_TEMP/onemem" ./cmd/onemem
+      - name: build
+        working-directory: sdk/typescript
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+      - name: test (stub and real hub)
+        working-directory: sdk/typescript
+        env:
+          ONEMEM_BIN: ${{ runner.temp }}/onemem
+        run: npm test
+      # The tests need a Node that runs TypeScript; the package itself does not.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20.3"
+      - name: the built package loads on the oldest supported Node
+        working-directory: sdk/typescript
+        run: node -e "import('./dist/index.js').then(m => new m.OneMem({ baseUrl: 'http://127.0.0.1:1' }))"
 
   package:
     name: build distributions

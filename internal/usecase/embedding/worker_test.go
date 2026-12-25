@@ -3,6 +3,7 @@ package embedding
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/huu-quyet/onemem/internal/domain"
@@ -15,6 +16,12 @@ type fakeStore struct {
 	pending []domain.WorkItem
 	vectors map[string][]float32
 	hot     map[domain.Scope]int
+	later   []string
+}
+
+func (f *fakeStore) DeferEmbedding(_ context.Context, _ domain.Scope, _, id string) error {
+	f.later = append(f.later, id)
+	return nil
 }
 
 func newFakeStore() *fakeStore {
@@ -71,13 +78,15 @@ func (f *fakeStore) BumpHot(_ context.Context, s domain.Scope, n int64) error {
 type fakeEmbedder struct {
 	calls int
 	fail  bool
+	// poison is a text the endpoint always refuses.
+	poison string
 }
 
 func (e *fakeEmbedder) Model() string { return "test" }
 func (e *fakeEmbedder) Dim() int      { return 2 }
 func (e *fakeEmbedder) Embed(_ context.Context, _ llm.Kind, texts []string) ([][]float32, error) {
 	e.calls++
-	if e.fail {
+	if e.fail || e.poison != "" && slices.Contains(texts, e.poison) {
 		return nil, errors.New("boom")
 	}
 	out := make([][]float32, len(texts))
@@ -175,5 +184,35 @@ func TestBackfillStopsWhenEveryEmbedFails(t *testing.T) {
 	}
 	if emb.calls != 1 {
 		t.Fatalf("embed calls = %d, want 1 (no spin on a failing batch)", emb.calls)
+	}
+}
+
+func TestOneBadTextDoesNotHoldBackTheOthers(t *testing.T) {
+	st := newFakeStore()
+	scope := domain.Scope{TenantID: "t", UserID: "u"}
+	for _, text := range []string{"bad", "one", "two"} {
+		st.add(scope, text, text)
+	}
+	res, err := New(st, &fakeEmbedder{poison: "bad"}, 10).Backfill(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Embedded != 2 || res.Failed != 1 || !slices.Equal(st.later, []string{"bad"}) {
+		t.Fatalf("result = %+v, deferred = %v", res, st.later)
+	}
+}
+
+func TestAFailingEndpointIsNotAskedForEveryText(t *testing.T) {
+	st := newFakeStore()
+	scope := domain.Scope{TenantID: "t", UserID: "u"}
+	for _, id := range []string{"1", "2", "3", "4", "5", "6"} {
+		st.add(scope, id, "text")
+	}
+	emb := &fakeEmbedder{fail: true}
+	if _, err := New(st, emb, 10).Backfill(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if emb.calls != 1+maxFailuresInARow || len(st.later) != maxFailuresInARow {
+		t.Fatalf("calls = %d, deferred = %v", emb.calls, st.later)
 	}
 }

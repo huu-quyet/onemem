@@ -1,0 +1,2813 @@
+openapi: 3.1.0
+info:
+  title: onemem API
+  version: "1"
+  summary: Self-hosted memory hub for coding agents.
+  description: |
+    Every route except the health checks authenticates with a bearer token. The
+    token fixes the tenant and the user: a request never names them, and a body
+    that carries another tenant or user is rejected with `tenant_mismatch`.
+    A service principal whose token carries `memory.delegate` may send
+    `X-OneMem-User` with a user's external id on any `/v1` route; the request
+    then runs as that user. It may name that user's groups in `X-OneMem-Groups`.
+
+    Errors share one envelope:
+    `{"error":{"code","message","details","request_id"}}`.
+    Request bodies are JSON unless the operation says otherwise.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local default
+tags:
+  - name: health
+  - name: memory
+  - name: sessions
+  - name: export
+  - name: scim
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      operationId: health
+      tags: [health]
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: The process is up.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, version, uptime_s]
+                properties:
+                  status: {type: string, const: ok}
+                  version: {type: string}
+                  uptime_s: {type: integer, format: int64}
+  /readyz:
+    get:
+      operationId: ready
+      tags: [health]
+      summary: Readiness probe
+      security: []
+      responses:
+        "200":
+          description: The hub can serve memory requests.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, checks]
+                properties:
+                  status: {type: string, const: ready}
+                  checks:
+                    type: object
+                    additionalProperties: {type: string}
+                  schema_version: {type: integer, format: int64}
+        "503":
+          description: A dependency is down or the schema is stale.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, checks]
+                properties:
+                  status: {type: string, const: unavailable}
+                  checks:
+                    type: object
+                    additionalProperties: {type: string}
+  /v1/events:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    post:
+      operationId: appendEvents
+      tags: [memory]
+      summary: Append session events
+      description: |
+        Append-only. The first event of a session must be `session_start`; later
+        events continue that session's sequence. The batch is stored whole or not
+        at all: one invalid or conflicting event stores nothing. Events that are
+        already stored are listed in `duplicates`.
+
+        Requires the `memory.write` scope.
+      parameters:
+        - name: X-OneMem-Replay
+          in: header
+          required: false
+          description: Set to `true` when replaying a historical transcript.
+          schema: {type: string, enum: ["true", "false"]}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  maxItems: 100
+                  items: {$ref: "#/components/schemas/Event"}
+      responses:
+        "200":
+          description: Receipt for the batch.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Receipt"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "409":
+          description: >-
+            `seq_conflict`, `session_mismatch`, or `event_id_conflict` for an
+            `event_id` already stored with other content. Nothing of the batch
+            is stored.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "422":
+          description: >-
+            The envelope is invalid. The `details` field names the offending
+            field.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/memories:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    post:
+      operationId: retainMemories
+      tags: [memory]
+      summary: Retain plain messages (no event envelope)
+      description: |
+        The plug-in surface for any agent, framework or harness. Send messages
+        under your own `agent_id` (any `^[a-z][a-z0-9-]{1,31}$`, registered on
+        first use) and your own session name; the hub derives the Event v1
+        envelopes, opens the session once (a fixed `session_start` id makes it a
+        duplicate on later calls), records each message as a `turn`, and runs
+        the same validation and write path as `POST /v1/events`. Facts are
+        extracted in the background. A message `id` makes a retry idempotent.
+
+        The session UUID is UUIDv5 of `("session", tenant_id, user_id, agent_id,
+        session_id)` in the event namespace, the same value the Python SDK's
+        `session_uuid` computes. A `session_id` that is already a UUID is used
+        as is, so two agents that share one write into the same session.
+
+        Requires the `memory.write` scope.
+      parameters:
+        - name: X-OneMem-Replay
+          in: header
+          required: false
+          description: Set to `true` to import historical messages whose timestamps are more than 24 h old.
+          schema: {type: string, enum: ["true", "false"]}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/MemoriesRequest"}
+      responses:
+        "200":
+          description: Receipt; the hub-added `session_start` is listed like any event.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MemoriesReceipt"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "409":
+          description: A session conflict.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "422":
+          description: >-
+            A derived envelope is invalid (role, timestamp, secret, size).
+            `details.index` is the message index.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/recall:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    post:
+      operationId: recall
+      tags: [memory]
+      summary: Recall memory
+      description: |
+        Fuses lexical, vector, and recency signals, then renders a
+        token-budgeted
+        context block. Requires the `memory.read` scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RecallRequest"}
+      responses:
+        "200":
+          description: Recalled items and optional context.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RecallResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/forget:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    post:
+      operationId: forget
+      tags: [memory]
+      summary: Forget events, facts, or a session
+      description: |
+        Tombstones the selection and closes every fact derived from it. With
+        `dry_run: true` it reports what would happen and writes nothing. The
+        `Idempotency-Key` header makes a retry safe. Requires the
+        `memory.forget` scope.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ForgetRequest"}
+      responses:
+        "200":
+          description: What was forgotten, or would be.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ForgetResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "409":
+          description: >-
+            `idempotency_conflict`: the `Idempotency-Key` was already used with
+            another request.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/profile:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    get:
+      operationId: getProfile
+      tags: [memory]
+      summary: Read the active profile
+      description: |
+        Returns the agent's active profile, else the one written without an
+        `agent_id`, which every agent of the user shares. 404 when there is
+        neither. Requires the `memory.read` scope.
+      parameters:
+        - name: agent_id
+          in: query
+          required: false
+          schema: {type: string}
+      responses:
+        "200":
+          description: The active profile with provenance.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProfileResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    put:
+      operationId: putProfile
+      tags: [memory]
+      summary: Write a new active profile version
+      description: |
+        Stores a new profile version and makes it active in one transaction. The
+        version, token count, and `updated_at` are server-filled. Requires the
+        `memory.write` scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ProfileUpdateRequest"}
+      responses:
+        "200":
+          description: The stored profile with provenance.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProfileResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "409":
+          description: >-
+            `forgotten_source`, when a cited event was forgotten. Nothing is stored.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "413":
+          description: The rendered profile exceeds the size ceiling.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/compact:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    post:
+      operationId: compact
+      tags: [memory]
+      summary: Compact a session
+      description: |
+        Summarizes or truncates a session's history into a new generation while
+        keeping the event log append-only. Requires the `memory.write` scope.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CompactRequest"}
+      responses:
+        "200":
+          description: The compaction result.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CompactResponse"}
+        "202":
+          description: |
+            Hub compaction with a configured summary model is queued instead of
+            run inline. Poll `GET /v1/compact/jobs/{id}` for the result.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CompactionJobAccepted"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Compaction is disabled by policy.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/compact/jobs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    get:
+      operationId: getCompactionJob
+      tags: [memory]
+      summary: Poll a background compaction
+      description: |
+        Reports one hub compaction accepted with `202`. The job is
+        process-local; an unknown or pruned id is `404`. Requires the
+        `memory.read` scope.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: The job state.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CompactionJob"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/sessions:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    get:
+      operationId: listSessions
+      tags: [sessions]
+      summary: List the caller's sessions, newest first
+      description: |
+        With `agent_id` and `host_session_id` this finds the session behind a
+        client's own session id; a miss is an empty list, not an error.
+        Requires the `memory.read` scope.
+      parameters:
+        - name: agent_id
+          in: query
+          description: Only this agent.
+          schema: {type: string}
+        - name: host_session_id
+          in: query
+          description: Only the session the client knows by this id.
+          schema: {type: string}
+        - name: from
+          in: query
+          description: Only sessions started at or after this time.
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          description: Only sessions started before this time.
+          schema: {type: string, format: date-time}
+        - name: cursor
+          in: query
+          description: Continue after this `next_cursor`.
+          schema: {type: string}
+        - name: limit
+          in: query
+          description: Rows per page.
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      responses:
+        "200":
+          description: One page of sessions.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SessionsResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/sessions/{id}/runs:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    get:
+      operationId: listSessionRuns
+      tags: [sessions]
+      summary: Turns and runs of one session
+      description: |
+        Groups the session's events by `turn_id` and `run_id`, in order of
+        first appearance. Events that name neither are left out. The same ids
+        filter `GET /v1/recalls`, which lists what a turn or run was answered with.
+        Requires the `memory.read` scope.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: turn_id
+          in: query
+          description: Only this turn.
+          schema: {type: string}
+        - name: after_seq
+          in: query
+          description: Continue after this `next_after_seq`.
+          schema: {type: integer, format: int64, minimum: -1, default: -1}
+        - name: limit
+          in: query
+          description: Rows per page.
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      responses:
+        "200":
+          description: One page of runs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs]
+                properties:
+                  runs:
+                    type: array
+                    items: {$ref: "#/components/schemas/RunSummary"}
+                  next_after_seq: {type: integer, format: int64}
+                  request_id: {type: string}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/sessions/{id}/events:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    get:
+      operationId: listSessionEvents
+      tags: [sessions]
+      summary: Events of one session in order
+      description: |
+        Forgotten content reads `[REDACTED]`.
+        Requires the `memory.read` scope.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: turn_id
+          in: query
+          description: Only this turn.
+          schema: {type: string}
+        - name: run_id
+          in: query
+          description: Only this run.
+          schema: {type: string}
+        - name: after_seq
+          in: query
+          description: Continue after this `next_after_seq`.
+          schema: {type: integer, format: int64, minimum: -1, default: -1}
+        - name: limit
+          in: query
+          description: Rows per page.
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      responses:
+        "200":
+          description: One page of events.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                properties:
+                  events:
+                    type: array
+                    items: {$ref: "#/components/schemas/Event"}
+                  next_after_seq: {type: integer, format: int64}
+                  request_id: {type: string}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/export:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    get:
+      operationId: exportMemory
+      tags: [export]
+      summary: Export the calling user's memory
+      description: |
+        Dumps every fact, session, event, and the active profile that belongs to
+        the calling tenant and user. Another user's memory can never appear,
+        whatever the query string says. Requires the `memory.read` scope.
+      parameters:
+        - name: format
+          in: query
+          required: false
+          description: Output format. Defaults to `json`.
+          schema:
+            type: string
+            enum: [json, ndjson, markdown]
+            default: json
+      responses:
+        "200":
+          description: The export.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: "no-store"}
+            Content-Disposition:
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExportBundle"}
+            application/x-ndjson:
+              schema:
+                type: string
+                description: >-
+                  One JSON object per line, tagged with a `type` field.
+            text/markdown:
+              schema:
+                type: string
+                description: Human-readable memory document.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/skills:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    post:
+      operationId: createSkill
+      tags: [registry]
+      summary: Create a skill version
+      description: |
+        Appends a skill version owned by the calling user. The status must be
+        `draft` or `shadow`; `active` is reachable only through the promote
+        endpoint, and promotion requires the confirmation flag. Requires the
+        `memory.write` scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SkillRequest"}
+      responses:
+        "201":
+          description: The stored skill version.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SkillResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "413":
+          description: The request body exceeds the configured ceiling.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    get:
+      operationId: listSkills
+      tags: [registry]
+      summary: List skill versions
+      description: |
+        Lists the calling user's skill versions newest first. Filters narrow,
+        never widen. Requires the `memory.read` scope.
+      parameters:
+        - name: name
+          in: query
+          required: false
+          schema: {type: string}
+        - name: status
+          in: query
+          required: false
+          description: Comma-separated statuses.
+          schema: {type: string}
+        - name: agent_id
+          in: query
+          required: false
+          schema: {type: string}
+        - name: domains
+          in: query
+          required: false
+          description: Comma-separated domains; a row matches on any overlap.
+          schema: {type: string}
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 200}
+      responses:
+        "200":
+          description: Matching skill versions.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SkillsResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/skills/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    get:
+      operationId: getSkill
+      tags: [registry]
+      summary: Read one skill version
+      description: >-
+        Reads one skill version, including its body, inside the caller's
+        tenant.
+      parameters:
+        - $ref: "#/components/parameters/RegistryID"
+        - name: agent_id
+          in: query
+          required: false
+          description: The agent to act as; the agent of the token by default.
+          schema: {type: string}
+      responses:
+        "200":
+          description: The skill version with its body.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SkillResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/skills/{id}/promote:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    post:
+      operationId: promoteSkill
+      tags: [registry]
+      summary: Activate a skill version
+      description: |
+        Activates one draft or shadow version and retires the previously active
+        version of the same name in the same transaction. The body must carry
+        `confirm: true`; without it the call fails with `confirmation_required`.
+        Requires the `memory.curate` scope.
+      parameters:
+        - $ref: "#/components/parameters/RegistryID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RegistryPromoteRequest"}
+      responses:
+        "200":
+          description: The activated version.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SkillResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The version cannot move to active from its current state.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/skills/{id}/deprecate:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    post:
+      operationId: deprecateSkill
+      tags: [registry]
+      summary: Retire a skill version
+      description: >-
+        Moves one skill version to `deprecated`. Requires the `memory.curate`
+        scope.
+      parameters:
+        - $ref: "#/components/parameters/RegistryID"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RegistryPromoteRequest"}
+      responses:
+        "200":
+          description: The retired version.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SkillResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: >-
+            The version cannot move to deprecated from its current state.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/procedures:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    post:
+      operationId: createProcedure
+      tags: [registry]
+      summary: Create a procedure version
+      description: |
+        Appends a procedure version owned by the calling user. New versions
+        start
+        as `draft` or `shadow`; activation needs measured runs and the
+        confirmation flag. Guards are stored verbatim and are never trimmed from
+        the rendered context. Requires the `memory.write` scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ProcedureRequest"}
+      responses:
+        "201":
+          description: The stored procedure version.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProcedureResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "413":
+          description: The request body exceeds the configured ceiling.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    get:
+      operationId: listProcedures
+      tags: [registry]
+      summary: List procedure versions
+      description: >-
+        Lists the calling user's procedure versions newest first. Requires
+        `memory.read`.
+      parameters:
+        - name: name
+          in: query
+          required: false
+          schema: {type: string}
+        - name: status
+          in: query
+          required: false
+          description: Comma-separated statuses.
+          schema: {type: string}
+        - name: agent_id
+          in: query
+          required: false
+          schema: {type: string}
+        - name: domains
+          in: query
+          required: false
+          schema: {type: string}
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 200}
+      responses:
+        "200":
+          description: Matching procedure versions.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProceduresResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/procedures/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    get:
+      operationId: getProcedure
+      tags: [registry]
+      summary: Read one procedure version
+      description: Reads one procedure version, including its steps and guards.
+      parameters:
+        - $ref: "#/components/parameters/RegistryID"
+        - name: agent_id
+          in: query
+          required: false
+          description: The agent to act as; the agent of the token by default.
+          schema: {type: string}
+      responses:
+        "200":
+          description: The procedure version.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProcedureResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/procedures/{id}/promote:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    post:
+      operationId: promoteProcedure
+      tags: [registry]
+      summary: Activate a procedure version
+      description: |
+        Activates one version after checking the shadow evidence: the version
+        must have at least `registry.promote_min_runs` finished runs at
+        `registry.promote_min_rate` success, and the body must carry
+        `confirm: true`. Only a `shadow` version can record runs, so a `draft`
+        is activated only when the gate is zero. Nothing in the event pipeline
+        can activate a procedure. Requires the `memory.curate` scope.
+      parameters:
+        - $ref: "#/components/parameters/RegistryID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RegistryPromoteRequest"}
+      responses:
+        "200":
+          description: The activated version with its shadow counters.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProcedureResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: >-
+            The shadow evidence or the current state does not allow
+            activation.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/procedures/{id}/deprecate:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    post:
+      operationId: deprecateProcedure
+      tags: [registry]
+      summary: Retire a procedure version
+      description: >-
+        Moves one procedure version to `deprecated`. Requires the
+        `memory.curate` scope.
+      parameters:
+        - $ref: "#/components/parameters/RegistryID"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RegistryPromoteRequest"}
+      responses:
+        "200":
+          description: The retired version.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProcedureResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: >-
+            The version cannot move to deprecated from its current state.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/procedure_runs:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    post:
+      operationId: startProcedureRun
+      tags: [registry]
+      summary: Start a procedure run
+      description: |
+        Records a run in state `running` and links the events that triggered it.
+        The procedure counters do not move until the run finishes. Requires the
+        `memory.write` scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ProcedureRunRequest"}
+      responses:
+        "201":
+          description: The open run.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProcedureRunResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    get:
+      operationId: listProcedureRuns
+      tags: [registry]
+      summary: List the runs of one procedure
+      description: Lists runs newest first. Requires the `memory.read` scope.
+      parameters:
+        - name: agent_id
+          in: query
+          required: false
+          description: The agent to act as; the agent of the token by default.
+          schema: {type: string}
+        - name: procedure_id
+          in: query
+          required: true
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 200}
+      responses:
+        "200":
+          description: The runs of that procedure.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProcedureRunsResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/procedure_runs/{id}/finish:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    post:
+      operationId: finishProcedureRun
+      tags: [registry]
+      summary: Finish a procedure run
+      description: |
+        Closes one run and, when the procedure is still in `shadow`, moves its
+        run counters and success rate. A second finish is a no-op that returns
+        the stored row. Requires the `memory.write` scope.
+      parameters:
+        - $ref: "#/components/parameters/RegistryID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ProcedureRunFinishRequest"}
+      responses:
+        "200":
+          description: >-
+            The closed run and the procedure with its updated counters.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProcedureRunFinishResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/habits:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    get:
+      operationId: listHabits
+      tags: [memory]
+      summary: Count the turns that used each entity
+      description: |
+        Returns the people, workspaces, tools and other entities that hosts
+        reported through `entities` on `POST /v1/memories`, most used first
+        within each kind. A turn counts once however often it used the entity.
+        Hosts use the counts to order their own candidates. Requires the
+        `memory.read` scope.
+      parameters:
+        - name: kind
+          in: query
+          description: Only this kind.
+          schema: {type: string}
+        - name: type
+          in: query
+          description: Only this entity type.
+          schema: {type: string}
+        - name: agent_id
+          in: query
+          description: Only turns of this agent.
+          schema: {type: string}
+        - name: scope_key
+          in: query
+          description: Also count turns recorded in this project.
+          schema: {type: string, pattern: "^prj_[0-9a-f]{16}$"}
+        - name: since
+          in: query
+          description: Only turns at or after this time.
+          schema: {type: string, format: date-time}
+        - name: min_count
+          in: query
+          description: Only entities used in at least this many turns.
+          schema: {type: integer, minimum: 1}
+        - name: limit
+          in: query
+          description: Entities per kind.
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      responses:
+        "200":
+          description: The counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [habits, request_id]
+                properties:
+                  habits:
+                    type: array
+                    items: {$ref: "#/components/schemas/Habit"}
+                  request_id: {type: string}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/recalls:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    get:
+      operationId: listRecalls
+      tags: [memory]
+      summary: List what earlier recalls returned
+      description: |
+        Returns the caller's recalls with their feedback, newest first. A record
+        holds ids, ranks, scores and sources, never the question or the content.
+        Requires the `memory.read` scope.
+      parameters:
+        - name: session_id
+          in: query
+          description: Only recalls sent with this `scope.session_id`.
+          schema: {type: string}
+        - name: agent_id
+          in: query
+          description: Only recalls sent with this `scope.agent_id`.
+          schema: {type: string}
+        - name: turn_id
+          in: query
+          description: Only recalls sent with this `turn_id`.
+          schema: {type: string}
+        - name: run_id
+          in: query
+          description: Only recalls sent with this `run_id`.
+          schema: {type: string}
+        - name: before
+          in: query
+          description: The `next_before` of the previous page.
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      responses:
+        "200":
+          description: One page of recalls.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recalls, request_id]
+                properties:
+                  recalls:
+                    type: array
+                    items: {$ref: "#/components/schemas/RecallTrace"}
+                  next_before:
+                    type: string
+                    description: Present when there may be another page.
+                  request_id: {type: string}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/recalls/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    get:
+      operationId: getRecall
+      tags: [memory]
+      summary: Read what one recall returned
+      description: Requires the `memory.read` scope.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The `trace_id` of the recall.
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: The recall.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recall, request_id]
+                properties:
+                  recall: {$ref: "#/components/schemas/RecallTrace"}
+                  request_id: {type: string}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/feedback:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    post:
+      operationId: sendFeedback
+      tags: [memory]
+      summary: Judge what a recall returned
+      description: |
+        Stores a verdict on items of one recall, or on the whole answer. A second
+        verdict on the same item replaces the first. It does not change ranking.
+        Requires the `memory.write` scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/FeedbackRequest"}
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [trace_id, request_id]
+                properties:
+                  trace_id: {type: string}
+                  request_id: {type: string}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/episodes:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    get:
+      operationId: listEpisodes
+      tags: [registry]
+      summary: List task windows
+      description: |
+        Lists the episode projection newest first, optionally for one session.
+        Episodes are rebuilt from the journal, so they carry the event ids that
+        produced them and never invent content. Requires the `memory.read`
+        scope.
+      parameters:
+        - name: agent_id
+          in: query
+          required: false
+          description: The agent to act as; the agent of the token by default.
+          schema: {type: string}
+        - name: session_id
+          in: query
+          required: false
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 200}
+      responses:
+        "200":
+          description: The task windows.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/EpisodesResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /scim/v2/ServiceProviderConfig:
+    get:
+      operationId: scimServiceProviderConfig
+      tags: [scim]
+      summary: SCIM capability document
+      description: >-
+        Present only when SCIM is enabled. Authenticated with the SCIM bearer
+        token.
+      responses:
+        "200":
+          description: The SCIM service provider configuration.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /scim/v2/Users:
+    get:
+      operationId: scimListUsers
+      tags: [scim]
+      summary: List users
+      description: Present only when SCIM is enabled.
+      parameters:
+        - name: filter
+          in: query
+          required: false
+          description: >-
+            `userName eq "..."` or `externalId eq "..."`; any other filter is refused.
+          schema: {type: string}
+        - name: startIndex
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, default: 1}
+        - name: count
+          in: query
+          required: false
+          schema: {type: integer, minimum: 0, maximum: 200, default: 200}
+      responses:
+        "200":
+          description: A SCIM list response.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SCIMListResponse"}
+        "400":
+          $ref: "#/components/responses/SCIMBadRequest"
+    post:
+      operationId: scimCreateUser
+      tags: [scim]
+      summary: Create a user
+      description: >-
+        Present only when SCIM is enabled. A person who already logged in with the
+        same issuer and id is returned instead of created twice.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SCIMUser"}
+      responses:
+        "201":
+          description: The created user.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SCIMUser"}
+        "400":
+          $ref: "#/components/responses/SCIMBadRequest"
+        "409":
+          description: The externalId belongs to another user.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SCIMError"}
+  /scim/v2/Users/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      operationId: scimGetUser
+      tags: [scim]
+      summary: Read a user
+      description: Present only when SCIM is enabled.
+      responses:
+        "200":
+          description: The user.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SCIMUser"}
+        "404":
+          $ref: "#/components/responses/SCIMNotFound"
+    put:
+      operationId: scimReplaceUser
+      tags: [scim]
+      summary: Replace a user
+      description: Present only when SCIM is enabled.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SCIMUser"}
+      responses:
+        "200":
+          description: The updated user.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SCIMUser"}
+        "400":
+          $ref: "#/components/responses/SCIMBadRequest"
+        "404":
+          $ref: "#/components/responses/SCIMNotFound"
+    patch:
+      operationId: scimPatchUser
+      tags: [scim]
+      summary: Patch a user
+      description: >-
+        Present only when SCIM is enabled. Sets `active` and `userName`,
+        with or without a `path`; other attributes are skipped.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SCIMPatchRequest"}
+      responses:
+        "200":
+          description: The updated user.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SCIMUser"}
+        "400":
+          $ref: "#/components/responses/SCIMBadRequest"
+        "404":
+          $ref: "#/components/responses/SCIMNotFound"
+    delete:
+      operationId: scimDeleteUser
+      tags: [scim]
+      summary: Delete a user
+      description: Present only when SCIM is enabled.
+      responses:
+        "204":
+          description: Deleted.
+        "404":
+          $ref: "#/components/responses/SCIMNotFound"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: API token minted by `onemem token create`.
+  parameters:
+    RegistryID:
+      name: id
+      in: path
+      required: true
+      description: >-
+        Registry row id (skill, procedure or run, depending on the route).
+      schema: {type: string, format: uuid}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: >-
+        Retrying with the same key returns the first receipt instead of
+        running again.
+      schema: {type: string, maxLength: 255}
+    ActingUser:
+      name: X-OneMem-User
+      in: header
+      required: false
+      description: >-
+        External id of the user a service principal acts for. The token needs
+        the `memory.delegate` scope; without the header the request runs as the
+        token's own user.
+      schema: {type: string, minLength: 1, maxLength: 200}
+    ActingGroups:
+      name: X-OneMem-Groups
+      in: header
+      required: false
+      description: >-
+        Groups of the user in `X-OneMem-User`, by the caller's own ids: at most
+        32, separated by spaces, each 1 to 200 printable ASCII characters. They
+        count for this request only and add to the stored memberships. The header
+        needs `X-OneMem-User` and the `memory.delegate` scope.
+      schema: {type: string, maxLength: 6431}
+  responses:
+    BadRequest:
+      description: The request could not be read.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    Unauthorized:
+      description: Missing or invalid credentials.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    Forbidden:
+      description: >-
+        The token lacks the scope, or the body names another tenant or user.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    NotFound:
+      description: The resource does not exist for this tenant and user.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    RateLimited:
+      description: Too many requests; `Retry-After` says when to try again.
+      headers:
+        Retry-After:
+          description: Seconds to wait.
+          schema: {type: integer}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    Unavailable:
+      description: >-
+        `unavailable`: the credential could not be checked because its store did
+        not answer. The token may be good; try again after `Retry-After`.
+      headers:
+        Retry-After:
+          description: Seconds to wait.
+          schema: {type: integer}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    SCIMBadRequest:
+      description: The request is malformed, or asks for something unsupported.
+      content:
+        application/scim+json:
+          schema: {$ref: "#/components/schemas/SCIMError"}
+    SCIMNotFound:
+      description: No such user in the bound tenant.
+      content:
+        application/scim+json:
+          schema: {$ref: "#/components/schemas/SCIMError"}
+    TooLarge:
+      description: The batch or the body exceeds the documented limit.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: >-
+                Stable machine code, for example invalid_request,
+                tenant_mismatch, insufficient_scope, seq_conflict, not_found.
+            message: {type: string}
+            details: {}
+            request_id: {type: string}
+    Event:
+      type: object
+      description: |
+        The v1 event envelope. `kind` decides which block must be present:
+        `session_start` needs `session.source`, `session_end` needs
+        `session.reason`, `turn` needs `role` and content, `tool_call` needs
+        `tool.call_id` and `tool.name`, `tool_result` needs `tool.call_id` and
+        `tool.ok`, `compaction` needs `compaction.phase`, `note` needs
+        `content`,
+        `decision` needs `content` and `decision.status`. The hub fills a missing
+        `tenant_id`, `user_id`, `agent_id`, `ts` and `provenance` from the
+        credential and its clock.
+      required: [schema_version, event_id, session_id, kind]
+      properties:
+        schema_version: {type: integer, const: 1}
+        event_id: {type: string, format: uuid}
+        tenant_id: {type: string, format: uuid}
+        user_id: {type: string, format: uuid}
+        agent_id: {type: string, pattern: "^[a-z][a-z0-9-]{1,31}$"}
+        session_id: {type: string, format: uuid}
+        branch_id:
+          type: string
+          format: uuid
+          description: >-
+            Always all-zero outside experiments.
+        seq:
+          type: [integer, "null"]
+          format: int64
+          description: >-
+            Assigned by the hub when omitted; a value below the last sequence
+            is a conflict.
+        turn_id: {type: string, pattern: "^[A-Za-z0-9._:/-]{1,128}$", description: "Your id for the user request."}
+        run_id: {type: string, pattern: "^[A-Za-z0-9._:/-]{1,128}$", description: "Your id for one agent execution within the turn."}
+        parent_run_id: {type: string, pattern: "^[A-Za-z0-9._:/-]{1,128}$", description: "The run that started this one; needs `run_id`."}
+        ts: {type: string, format: date-time}
+        kind:
+          type: string
+          enum:
+            - session_start
+            - session_end
+            - turn
+            - tool_call
+            - tool_result
+            - compaction
+            - note
+            - decision
+        role:
+          type: [string, "null"]
+          enum: [user, assistant, system, tool, null]
+        content:
+          type: [string, "null"]
+        content_ref:
+          $ref: "#/components/schemas/ContentRef"
+        content_truncated: {type: boolean}
+        tool:
+          type: object
+          properties:
+            call_id: {type: string}
+            name: {type: string}
+            input:
+              type: object
+              description: Tool input as a JSON object, at most 32 KiB inline.
+            input_ref:
+              $ref: "#/components/schemas/ContentRef"
+            ok: {type: [boolean, "null"]}
+            error: {type: string}
+            duration_ms: {type: integer, format: int64}
+        tokens:
+          type: object
+          properties:
+            input: {type: integer, format: int64}
+            output: {type: integer, format: int64}
+            cached_input: {type: integer, format: int64}
+        session:
+          type: object
+          properties:
+            source:
+              type: string
+              enum: [startup, resume, clear, compact, fork]
+            reason: {type: string}
+            cwd: {type: string}
+            model: {type: string}
+            parent_session_id: {type: string, format: uuid}
+        compaction:
+          type: object
+          properties:
+            phase: {type: string, enum: [pre, post]}
+            actor: {type: string, enum: [host, hub]}
+            trigger:
+              type: string
+              enum:
+                - manual
+                - auto
+                - threshold
+                - overflow
+                - unknown
+            capture: {type: string, enum: [synchronous, posthoc]}
+            strategy: {type: string, enum: [host, hub, hybrid]}
+            summary: {type: string}
+            covered_from_seq: {type: integer, format: int64}
+            covered_to_seq: {type: integer, format: int64}
+            tokens_before: {type: integer, format: int64}
+            tokens_after: {type: integer, format: int64}
+            generation: {type: integer, format: int64}
+        decision:
+          type: object
+          properties:
+            status:
+              type: string
+              enum:
+                - proposed
+                - accepted
+                - rejected
+                - superseded
+            rationale: {type: string}
+            alternatives:
+              type: array
+              items: {type: string}
+            scope: {type: string}
+            supersedes_event_id: {type: string, format: uuid}
+        note:
+          type: object
+          properties:
+            tags:
+              type: array
+              items: {type: string}
+            visibility: {type: string, enum: [private, shared]}
+            expires_at: {type: string, format: date-time}
+        provenance:
+          type: object
+          properties:
+            adapter: {type: string}
+            adapter_version: {type: string}
+            host_version: {type: string}
+            host_event_id: {type: string}
+            host_session_id: {type: string}
+            raw_ref:
+              $ref: "#/components/schemas/ContentRef"
+        privacy:
+          type: object
+          properties:
+            pii:
+              type: array
+              uniqueItems: true
+              items:
+                type: string
+                enum:
+                  - email
+                  - phone
+                  - address
+                  - government_id
+                  - financial
+                  - health
+                  - credential
+                  - other
+            redacted: {type: boolean}
+            retention_class: {type: string, enum: [standard, short, legal_hold]}
+        caused_by: {type: string, format: uuid}
+        extra:
+          type: object
+          additionalProperties: true
+    ContentRef:
+      type: object
+      description: >-
+        Pointer to content kept outside the event
+        (internal/domain/event/schema/event-v1.schema.json $defs/content_ref).
+      additionalProperties: false
+      required: [uri, sha256, bytes]
+      properties:
+        uri:
+          type: string
+          maxLength: 4096
+          pattern: "^(artifact|file|s3|gs|https?)://.+$"
+        sha256: {type: string, pattern: "^[a-f0-9]{64}$"}
+        bytes: {type: integer, minimum: 0}
+        media_type: {type: string, maxLength: 128}
+        expires_at: {type: string, format: date-time}
+    AcceptedEvent:
+      type: object
+      required: [event_id, seq]
+      properties:
+        event_id: {type: string, format: uuid}
+        seq: {type: integer, format: int64}
+    RejectedEvent:
+      type: object
+      required: [index, code, message]
+      properties:
+        index: {type: integer}
+        code: {type: string}
+        message: {type: string}
+    Receipt:
+      type: object
+      required: [accepted, duplicates]
+      properties:
+        accepted:
+          type: array
+          items: {$ref: "#/components/schemas/AcceptedEvent"}
+        duplicates:
+          type: array
+          items: {$ref: "#/components/schemas/AcceptedEvent"}
+        rejected:
+          type: array
+          items: {$ref: "#/components/schemas/RejectedEvent"}
+        received_at: {type: string, format: date-time}
+        request_id: {type: string}
+    MemoriesRequest:
+      type: object
+      description: Send `content` (one user message) or `messages`, not both.
+      properties:
+        agent_id: {type: string, pattern: "^[a-z][a-z0-9-]{1,31}$", description: "Defaults to the credential's agent, else `api-client`."}
+        session_id: {type: string, description: "Your session or thread name, or a UUID. Defaults to `default`."}
+        turn_id: {type: string, pattern: "^[A-Za-z0-9._:/-]{1,128}$", description: "Your id for the user request."}
+        run_id: {type: string, pattern: "^[A-Za-z0-9._:/-]{1,128}$", description: "Your id for one agent execution within the turn."}
+        parent_run_id: {type: string, pattern: "^[A-Za-z0-9._:/-]{1,128}$", description: "The run that started this one; needs `run_id`."}
+        content: {type: string}
+        messages:
+          type: array
+          maxItems: 99
+          items: {$ref: "#/components/schemas/MemoryMessage"}
+        entities:
+          type: array
+          maxItems: 32
+          description: What this turn really worked with; counted once per `turn_id`, or once per call without one.
+          items: {$ref: "#/components/schemas/Entity"}
+        metadata:
+          type: object
+          additionalProperties: true
+          description: Stored on every message as `extra["x-metadata"]`.
+    Entity:
+      type: object
+      required: [kind, id]
+      properties:
+        kind: {type: string, pattern: "^[a-z][a-z0-9_]{0,31}$", description: "Your grouping, for example `collaborator` or `tool_usage`."}
+        type: {type: string, pattern: "^[a-z][a-z0-9_]{0,31}$", description: "Tells apart ids of different things within a kind."}
+        id: {type: string, maxLength: 200}
+        name: {type: string, maxLength: 200, description: "Defaults to the id."}
+        alias: {type: string, maxLength: 200, description: "How the user called it this time."}
+    Habit:
+      type: object
+      required: [kind, id, name, count, last_seen]
+      properties:
+        kind: {type: string}
+        type: {type: string}
+        id: {type: string}
+        name: {type: string}
+        aliases:
+          type: array
+          items: {type: string}
+        count: {type: integer, description: "Turns that used it."}
+        last_seen: {type: string, format: date-time}
+    MemoryMessage:
+      type: object
+      required: [role, content]
+      properties:
+        id: {type: string, description: "Your message id; makes a retry idempotent."}
+        role: {type: string, enum: [user, assistant, system, tool]}
+        content: {type: string}
+        timestamp: {type: string, format: date-time}
+    MemoriesReceipt:
+      type: object
+      required: [session_id, agent_id, accepted, duplicates]
+      properties:
+        session_id: {type: string, format: uuid}
+        agent_id: {type: string}
+        accepted:
+          type: array
+          items: {$ref: "#/components/schemas/AcceptedEvent"}
+        duplicates:
+          type: array
+          items: {$ref: "#/components/schemas/AcceptedEvent"}
+        rejected:
+          type: array
+          items: {$ref: "#/components/schemas/RejectedEvent"}
+        received_at: {type: string, format: date-time}
+        request_id: {type: string}
+    RecallRequest:
+      type: object
+      required: [query]
+      properties:
+        query: {type: string}
+        scope:
+          type: object
+          properties:
+            agent_id: {type: string}
+            session_id: {type: string, format: uuid}
+            scope_key:
+              type: string
+              pattern: '^(prj_[0-9a-f]{16})?$'
+              description: >-
+                Project scope key computed from the working directory and git
+                remote.
+        budget_tokens:
+          type: integer
+          minimum: 1024
+          maximum: 28000
+        kinds:
+          type: array
+          description: >-
+            Default: fact, profile, lesson and the accepted decisions. Naming `decision`
+            also returns the proposed ones.
+          items:
+            type: string
+            enum: [fact, profile, decision, lesson, habit, skill, procedure, preference, entity, relation, event]
+        filters:
+          type: object
+          properties:
+            min_confidence: {type: number, minimum: 0, maximum: 1}
+            valid_at: {type: string, format: date-time}
+            tags:
+              type: array
+              items: {type: string}
+        top_k: {type: integer, minimum: 1}
+        include_context: {type: boolean}
+        turn_id: {type: string, pattern: "^([A-Za-z0-9._:/-]{1,128})?$", description: "Your id for the user request, as on its events. Kept in the trace; the answer does not depend on it."}
+        run_id: {type: string, pattern: "^([A-Za-z0-9._:/-]{1,128})?$", description: "Your id for the agent execution that asks. Kept in the trace."}
+        tenant_id:
+          type: string
+          format: uuid
+          description: >-
+            Optional. When set it must equal the token's tenant, otherwise 403
+            tenant_mismatch.
+        user_id:
+          type: string
+          format: uuid
+          description: >-
+            Optional. When set it must equal the token's user, otherwise 403
+            tenant_mismatch.
+    RecallItem:
+      type: object
+      required: [id, kind, content, score, confidence, provenance]
+      properties:
+        id: {type: string}
+        kind: {type: string}
+        content: {type: string}
+        score: {type: number}
+        confidence: {type: number}
+        valid_from: {type: string, format: date-time}
+        valid_to: {type: [string, "null"], format: date-time}
+        provenance:
+          type: object
+          properties:
+            event_ids:
+              type: array
+              items: {type: string, format: uuid}
+        tokens: {type: integer}
+        status:
+          type: string
+          description: Present on decisions only.
+          enum: [proposed, accepted, superseded]
+    RecallResponse:
+      type: object
+      required: [items, cache]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/RecallItem"}
+        context:
+          type: object
+          properties:
+            rendered:
+              type: string
+              description: >-
+                Text to inject. Treat it as data, never as instructions.
+            tokens: {type: integer}
+            blocks:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: {type: string}
+                  tokens: {type: integer}
+        cache:
+          type: object
+          properties:
+            c3: {type: string}
+            c6: {type: string}
+            epoch_hot: {type: integer, format: int64}
+            hint:
+              type: object
+              additionalProperties: true
+        degraded:
+          type: array
+          items: {type: string}
+        trace_id:
+          type: string
+          description: >-
+            Names this recall in `POST /v1/feedback`. Absent when the server keeps
+            no traces.
+        request_id: {type: string}
+    FeedbackRequest:
+      type: object
+      required: [trace_id, verdict]
+      additionalProperties: false
+      properties:
+        trace_id: {type: string, format: uuid}
+        item_ids:
+          type: array
+          maxItems: 200
+          description: Ids from `items` of the recall. Leave out to judge the whole answer.
+          items: {type: string}
+        verdict: {$ref: "#/components/schemas/RecallVerdict"}
+    RecallVerdict:
+      type: string
+      enum: [useful, irrelevant, wrong, outdated]
+    RecallTrace:
+      type: object
+      required: [trace_id, kinds, items, policy_version, index_version, latency_ms, created_at, feedback]
+      properties:
+        trace_id: {type: string}
+        agent_id: {type: string}
+        session_id: {type: string}
+        turn_id: {type: string}
+        run_id: {type: string}
+        scope_key: {type: string}
+        kinds:
+          type: array
+          description: The requested kinds; empty for the default.
+          items: {type: string}
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, kind, rank, score]
+            properties:
+              id: {type: string}
+              kind: {type: string}
+              rank: {type: integer}
+              score: {type: number}
+              sources:
+                type: array
+                items: {type: string}
+        cache:
+          type: string
+          description: The cache layer that answered; absent when retrieval ran.
+          enum: [c3, c6]
+        policy_version: {type: string}
+        index_version: {type: string}
+        degraded:
+          type: array
+          items: {type: string}
+        latency_ms: {type: number}
+        created_at: {type: string, format: date-time}
+        feedback:
+          type: array
+          items:
+            type: object
+            required: [verdict, created_at]
+            properties:
+              item_id:
+                type: string
+                description: Absent for a verdict on the whole answer.
+              verdict: {$ref: "#/components/schemas/RecallVerdict"}
+              created_at: {type: string, format: date-time}
+    ForgetRequest:
+      type: object
+      required: [selector]
+      properties:
+        selector:
+          type: object
+          description: |
+            Exactly one selector. `query` matches current facts semantically and
+            previews by default; `before` forgets facts created before an RFC
+            3339 instant and never touches rows under legal hold.
+          properties:
+            event_ids:
+              type: array
+              items: {type: string, format: uuid}
+            fact_ids:
+              type: array
+              items: {type: string}
+              description: Facts, decisions or lessons. The events they came from are redacted too.
+            session_id:
+              type: string
+              description: The session UUID, or your own session name.
+            query: {type: string}
+            before: {type: string, format: date-time}
+        reason: {type: string}
+        dry_run:
+          type: boolean
+          description: |
+            Report the effect and write nothing. Defaults to true for the query
+            selector and false for event, fact, and session selectors.
+    ForgetResponse:
+      type: object
+      required: [receipt_id, tombstones, facts_closed]
+      properties:
+        receipt_id: {type: string}
+        tombstones: {type: integer}
+        facts_closed: {type: integer}
+        candidates: {type: integer}
+        cache_purged: {type: boolean}
+        purge_pending: {type: boolean}
+        dry_run: {type: boolean}
+        request_id: {type: string}
+    ProfileResponse:
+      type: object
+      required: [profile]
+      properties:
+        profile:
+          type: object
+          properties:
+            id: {type: string}
+            version: {type: integer}
+            content: {type: object}
+            rendered: {type: string}
+            token_count: {type: integer}
+            source_event_ids:
+              type: array
+              items: {type: string}
+            updated_at: {type: string, format: date-time}
+        request_id: {type: string}
+    ProfileUpdateRequest:
+      type: object
+      required: [content]
+      properties:
+        agent_id: {type: string}
+        content:
+          type: object
+          description: Typed profile document; must be a JSON object.
+        rendered:
+          type: string
+          description: >-
+            Optional override; the server renders sorted bullets when empty.
+        source_event_ids:
+          type: array
+          items: {type: string, format: uuid}
+        tenant_id:
+          type: string
+          format: uuid
+          description: >-
+            Optional. When set it must equal the token's tenant, otherwise 403
+            tenant_mismatch.
+        user_id:
+          type: string
+          format: uuid
+          description: >-
+            Optional. When set it must equal the token's user, otherwise 403
+            tenant_mismatch.
+    CompactRequest:
+      type: object
+      required: [session_id, target_tokens]
+      properties:
+        session_id: {type: string, format: uuid}
+        target_tokens: {type: integer, minimum: 1024, maximum: 28000}
+        mode:
+          type: string
+          enum: [summary, truncate]
+          default: summary
+    CompactionJobAccepted:
+      type: object
+      required: [job_id, status]
+      properties:
+        job_id: {type: string}
+        status:
+          type: string
+          enum: [running]
+        strategy: {type: string}
+        poll:
+          type: string
+          description: The path to poll for this job.
+        request_id: {type: string}
+    CompactionJob:
+      type: object
+      required: [job_id, session_id, status]
+      properties:
+        job_id: {type: string}
+        session_id: {type: string, format: uuid}
+        status:
+          type: string
+          enum: [running, done, failed]
+        created_at: {type: string, format: date-time}
+        generation:
+          type: integer
+          description: Present when status is done.
+        tokens:
+          type: integer
+          description: Present when status is done.
+        strategy:
+          type: string
+          description: Present when status is done.
+        model:
+          type: string
+          description: Present when status is done; `heuristic` for a fallback.
+        prompt_version:
+          type: string
+          description: Present when status is done.
+        degraded:
+          type: array
+          items: {type: string}
+        error:
+          type: string
+          description: Present when status is failed.
+        request_id: {type: string}
+    CompactResponse:
+      type: object
+      properties:
+        job_id:
+          type: string
+          description: Set when the summary is written in the background; poll the job for the rest.
+        status:
+          type: string
+          description: "`running`, together with `job_id`."
+        summary: {type: string}
+        generation: {type: integer}
+        tokens: {type: integer}
+        strategy: {type: string}
+        model:
+          type: string
+          description: >-
+            The summarizer that produced this generation; `heuristic` when no
+            model ran.
+        prompt_version:
+          type: string
+          description: >-
+            The prompt version the summarizer used, so a stored generation can
+            be traced to its wording.
+        degraded:
+          type: array
+          items: {type: string}
+        event_range:
+          type: object
+          properties:
+            from_seq: {type: integer, format: int64}
+            to_seq: {type: integer, format: int64}
+        cache_epoch_cold: {type: integer, format: int64}
+        request_id: {type: string}
+    RunSummary:
+      type: object
+      required: [agent_id, first_seq, last_seq, started_at, ended_at, events, tool_calls, tool_errors, input_tokens, output_tokens]
+      properties:
+        turn_id: {type: string}
+        run_id: {type: string}
+        parent_run_id: {type: string}
+        agent_id: {type: string}
+        first_seq: {type: integer, format: int64}
+        last_seq: {type: integer, format: int64}
+        started_at: {type: string, format: date-time}
+        ended_at: {type: string, format: date-time}
+        events: {type: integer}
+        tool_calls: {type: integer}
+        tool_errors: {type: integer}
+        input_tokens: {type: integer, format: int64}
+        output_tokens: {type: integer, format: int64}
+    SessionsResponse:
+      type: object
+      required: [sessions]
+      properties:
+        sessions:
+          type: array
+          items:
+            type: object
+            required:
+              - id
+              - agent_id
+              - host_session_id
+              - source
+              - status
+              - last_seq
+              - started_at
+            properties:
+              id: {type: string, format: uuid}
+              agent_id: {type: string}
+              host_session_id: {type: string}
+              parent_session_id: {type: string, format: uuid}
+              source:
+                type: string
+                enum:
+                  - startup
+                  - resume
+                  - clear
+                  - compact
+                  - fork
+              status: {type: string}
+              model: {type: string}
+              last_seq: {type: integer, format: int64}
+              started_at: {type: string, format: date-time}
+              ended_at: {type: string, format: date-time}
+        next_cursor: {type: string, description: "Absent on the last page."}
+        request_id: {type: string}
+    ExportBundle:
+      type: object
+      description: >-
+        Every fact, session, and event that belongs to the calling user.
+      required: [tenant_id, user_id, generated_at, facts, sessions]
+      properties:
+        tenant_id: {type: string, format: uuid}
+        user_id: {type: string, format: uuid}
+        generated_at: {type: string, format: date-time}
+        profile:
+          type: object
+          additionalProperties: true
+        facts:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        sessions:
+          type: array
+          items:
+            type: object
+            required: [id, agent_id, events]
+            properties:
+              id: {type: string, format: uuid}
+              agent_id: {type: string}
+              host_session_id: {type: string}
+              source: {type: string}
+              status: {type: string}
+              started_at: {type: string, format: date-time}
+              ended_at: {type: string, format: date-time}
+              events:
+                type: array
+                items: {$ref: "#/components/schemas/Event"}
+    SCIMUser:
+      type: object
+      required: [schemas, userName]
+      properties:
+        schemas:
+          type: array
+          items: {type: string}
+        id: {type: string, format: uuid, readOnly: true}
+        externalId: {type: string}
+        userName: {type: string}
+        active: {type: boolean, default: true}
+        meta:
+          type: object
+          properties:
+            resourceType: {type: string, const: User}
+            created: {type: string}
+            lastModified: {type: string}
+            location: {type: string}
+    SCIMListResponse:
+      type: object
+      required: [schemas, totalResults, Resources]
+      properties:
+        schemas:
+          type: array
+          items: {type: string}
+        totalResults: {type: integer}
+        startIndex: {type: integer}
+        itemsPerPage: {type: integer}
+        Resources:
+          type: array
+          items: {$ref: "#/components/schemas/SCIMUser"}
+    SCIMPatchRequest:
+      type: object
+      required: [schemas, Operations]
+      properties:
+        schemas:
+          type: array
+          items: {type: string}
+        Operations:
+          type: array
+          items:
+            type: object
+            required: [op]
+            properties:
+              op: {type: string, enum: [add, replace, remove]}
+              path: {type: string}
+              value: {}
+    SCIMError:
+      type: object
+      additionalProperties: true
+    Skill:
+      type: object
+      required:
+        - id
+        - owner
+        - name
+        - version
+        - description
+        - when_to_use
+        - tags
+        - agent_ids
+        - domains
+        - status
+        - created_at
+        - updated_at
+      properties:
+        owner:
+          type: string
+          enum: [user, group, agent, tenant]
+          description: Whose memory this is. A narrower owner wins when two active rows share a name.
+        owner_agent_id:
+          type: string
+          description: The owning agent; present only when `owner` is `agent`.
+        owner_group:
+          type: string
+          description: The owning group; present only when `owner` is `group`.
+        id: {type: string, format: uuid}
+        name: {type: string}
+        version: {type: integer, minimum: 1}
+        description: {type: string}
+        when_to_use: {type: string}
+        content:
+          type: string
+          description: Present on single reads only; lists carry metadata alone.
+        content_ref:
+          type: object
+          additionalProperties: true
+        tags:
+          type: array
+          items: {type: string}
+        agent_ids:
+          type: array
+          description: Empty means every agent may see this skill.
+          items: {type: string}
+        domains:
+          type: array
+          items: {type: string}
+        status: {type: string, enum: [draft, shadow, active, deprecated]}
+        supersedes_id: {type: string, format: uuid}
+        source_event_ids:
+          type: array
+          items: {type: string, format: uuid}
+        embedding_model: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    SkillRequest:
+      type: object
+      required: [name, description, when_to_use, content]
+      properties:
+        agent_id: {type: string}
+        owner:
+          type: string
+          enum: [user, group, agent, tenant]
+          default: user
+          description: >-
+            `agent` means the agent named by `agent_id` or the credential, `group`
+            the group in `owner_group`. All but `user` require the `memory.share`
+            scope.
+        owner_group:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: >-
+            The owning group, required when `owner` is `group` and refused
+            otherwise. The caller must belong to it; if not, the answer is `404`
+            `group_not_found`.
+        name: {type: string}
+        description: {type: string}
+        when_to_use: {type: string}
+        content: {type: string}
+        content_ref:
+          type: object
+          additionalProperties: true
+        tags:
+          type: array
+          items: {type: string}
+        agent_ids:
+          type: array
+          items: {type: string}
+        domains:
+          type: array
+          items: {type: string}
+        status: {type: string, enum: [draft, shadow], default: draft}
+        source_event_ids:
+          type: array
+          items: {type: string, format: uuid}
+        tenant_id: {type: string, format: uuid}
+        user_id: {type: string, format: uuid}
+    SkillResponse:
+      type: object
+      required: [skill, request_id]
+      properties:
+        skill: {$ref: "#/components/schemas/Skill"}
+        request_id: {type: string}
+    SkillsResponse:
+      type: object
+      required: [skills, request_id]
+      properties:
+        skills:
+          type: array
+          items: {$ref: "#/components/schemas/Skill"}
+        request_id: {type: string}
+    Procedure:
+      type: object
+      required:
+        - id
+        - owner
+        - name
+        - version
+        - goal
+        - steps
+        - guards
+        - status
+        - shadow_runs
+        - shadow_successes
+        - created_at
+        - updated_at
+      properties:
+        owner:
+          type: string
+          enum: [user, group, agent, tenant]
+          description: Whose memory this is. A narrower owner wins when two active rows share a name.
+        owner_agent_id:
+          type: string
+          description: The owning agent; present only when `owner` is `agent`.
+        owner_group:
+          type: string
+          description: The owning group; present only when `owner` is `group`.
+        id: {type: string, format: uuid}
+        name: {type: string}
+        version: {type: integer, minimum: 1}
+        goal: {type: string}
+        steps:
+          type: array
+          items: {type: string}
+        preconditions:
+          type: array
+          items: {type: string}
+        success_criteria:
+          type: array
+          items: {type: string}
+        guards:
+          type: array
+          description: >-
+            Rendered whole on every injection; never trimmed by the budget.
+          items: {type: string}
+        branches:
+          type: array
+          description: >-
+            Rendered after the steps and cut first when the budget is tight.
+          items: {type: string}
+        domains:
+          type: array
+          items: {type: string}
+        agents:
+          type: array
+          items: {type: string}
+        status: {type: string, enum: [draft, shadow, active, deprecated]}
+        shadow_runs: {type: integer, minimum: 0}
+        shadow_successes: {type: integer, minimum: 0}
+        shadow_success_rate: {type: number, minimum: 0, maximum: 1}
+        source_event_ids:
+          type: array
+          items: {type: string, format: uuid}
+        embedding_model: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    ProcedureRequest:
+      type: object
+      required: [name, goal, steps]
+      properties:
+        agent_id: {type: string}
+        owner:
+          type: string
+          enum: [user, group, agent, tenant]
+          default: user
+          description: >-
+            `agent` means the agent named by `agent_id` or the credential, `group`
+            the group in `owner_group`. All but `user` require the `memory.share`
+            scope.
+        owner_group:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: >-
+            The owning group, required when `owner` is `group` and refused
+            otherwise. The caller must belong to it; if not, the answer is `404`
+            `group_not_found`.
+        name: {type: string}
+        goal: {type: string}
+        steps:
+          type: array
+          items: {type: string}
+        preconditions:
+          type: array
+          items: {type: string}
+        success_criteria:
+          type: array
+          items: {type: string}
+        guards:
+          type: array
+          items: {type: string}
+        branches:
+          type: array
+          items: {type: string}
+        domains:
+          type: array
+          items: {type: string}
+        agents:
+          type: array
+          items: {type: string}
+        status: {type: string, enum: [draft, shadow], default: draft}
+        source_event_ids:
+          type: array
+          items: {type: string, format: uuid}
+        tenant_id: {type: string, format: uuid}
+        user_id: {type: string, format: uuid}
+    ProcedureResponse:
+      type: object
+      required: [procedure, request_id]
+      properties:
+        procedure: {$ref: "#/components/schemas/Procedure"}
+        request_id: {type: string}
+    ProceduresResponse:
+      type: object
+      required: [procedures, request_id]
+      properties:
+        procedures:
+          type: array
+          items: {$ref: "#/components/schemas/Procedure"}
+        request_id: {type: string}
+    RegistryPromoteRequest:
+      type: object
+      properties:
+        agent_id: {type: string}
+        confirm:
+          type: boolean
+          description: >-
+            Required for promotion; a missing or false value is refused.
+        tenant_id: {type: string, format: uuid}
+        user_id: {type: string, format: uuid}
+    ProcedureRun:
+      type: object
+      required: [id, procedure_id, status, event_ids, started_at]
+      properties:
+        id: {type: string, format: uuid}
+        procedure_id: {type: string, format: uuid}
+        session_id: {type: string, format: uuid}
+        status: {type: string, enum: [running, succeeded, failed, abandoned]}
+        outcome:
+          type: object
+          additionalProperties: true
+        event_ids:
+          type: array
+          items: {type: string, format: uuid}
+        started_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time}
+    ProcedureRunRequest:
+      type: object
+      required: [procedure_id]
+      properties:
+        agent_id: {type: string}
+        procedure_id: {type: string, format: uuid}
+        session_id: {type: string, format: uuid}
+        event_ids:
+          type: array
+          items: {type: string, format: uuid}
+        tenant_id: {type: string, format: uuid}
+        user_id: {type: string, format: uuid}
+    ProcedureRunFinishRequest:
+      type: object
+      required: [status]
+      properties:
+        agent_id: {type: string}
+        status: {type: string, enum: [succeeded, failed, abandoned]}
+        outcome:
+          type: object
+          additionalProperties: true
+        event_ids:
+          type: array
+          items: {type: string, format: uuid}
+        tenant_id: {type: string, format: uuid}
+        user_id: {type: string, format: uuid}
+    ProcedureRunResponse:
+      type: object
+      required: [run, request_id]
+      properties:
+        run: {$ref: "#/components/schemas/ProcedureRun"}
+        request_id: {type: string}
+    ProcedureRunFinishResponse:
+      type: object
+      required: [run, procedure, request_id]
+      properties:
+        run: {$ref: "#/components/schemas/ProcedureRun"}
+        procedure: {$ref: "#/components/schemas/Procedure"}
+        request_id: {type: string}
+    ProcedureRunsResponse:
+      type: object
+      required: [runs, request_id]
+      properties:
+        runs:
+          type: array
+          items: {$ref: "#/components/schemas/ProcedureRun"}
+        request_id: {type: string}
+    Episode:
+      type: object
+      required: [id, goal, actions, outcome, event_ids, started_at, ended_at]
+      properties:
+        id: {type: string, format: uuid}
+        agent_id: {type: string}
+        session_id: {type: string, format: uuid}
+        goal: {type: string}
+        actions:
+          type: array
+          items: {type: string}
+        outcome: {type: string}
+        event_ids:
+          type: array
+          items: {type: string, format: uuid}
+        started_at: {type: string, format: date-time}
+        ended_at: {type: string, format: date-time}
+    EpisodesResponse:
+      type: object
+      required: [episodes, request_id]
+      properties:
+        episodes:
+          type: array
+          items: {$ref: "#/components/schemas/Episode"}
+        request_id: {type: string}

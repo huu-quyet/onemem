@@ -3,15 +3,13 @@ package cache
 import (
 	"context"
 	"github.com/huu-quyet/onemem/internal/domain"
-	"sync"
-	"sync/atomic"
 	"testing"
 )
 
 func TestExtractionCacheIsEpochStamped(t *testing.T) {
 	ctx := context.Background()
 	c := NewExtractionCache(NewLRU(0))
-	key := domain.ExtractionCacheKey(domain.Scope{TenantID: "t1", UserID: "u1"}, "m1", "v1", "abc")
+	key := domain.ExtractionCacheKey(domain.Scope{TenantID: "t1", UserID: "u1"}, "m1", "v1", "pv1", "abc")
 
 	if _, ok := c.Get(ctx, key, 1); ok {
 		t.Fatal("empty cache returned a hit")
@@ -27,46 +25,10 @@ func TestExtractionCacheIsEpochStamped(t *testing.T) {
 	}
 }
 
-func TestExtractionCacheFetchComputesOncePerKey(t *testing.T) {
-	ctx := context.Background()
-	c := NewExtractionCache(NewLRU(0))
-	key := domain.ExtractionCacheKey(domain.Scope{TenantID: "t1", UserID: "u1"}, "m1", "v1", "abc")
-
-	var calls int32
-	fn := func(context.Context) ([]byte, error) {
-		atomic.AddInt32(&calls, 1)
-		return []byte(`{"candidates":[]}`), nil
-	}
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if _, _, err := c.Fetch(ctx, key, 7, fn); err != nil {
-				t.Errorf("fetch: %v", err)
-			}
-		}()
-	}
-	wg.Wait()
-	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("compute ran %d times, want 1", got)
-	}
-	// The entry the leader wrote is reusable afterwards.
-	if _, hit, err := c.Fetch(ctx, key, 7, fn); err != nil || !hit {
-		t.Fatalf("second fetch hit=%v err=%v", hit, err)
-	}
-	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("compute ran %d times after a hit, want 1", got)
-	}
-}
-
-func TestExtractionCacheNilDriverStillComputes(t *testing.T) {
-	ctx := context.Background()
+func TestExtractionCacheWithoutADriverMisses(t *testing.T) {
 	c := NewExtractionCache(nil)
-	payload, hit, err := c.Fetch(ctx, domain.ExtractionCacheKey(domain.Scope{TenantID: "t1", UserID: "u1"}, "m1", "v1", "abc"), 0, func(context.Context) ([]byte, error) {
-		return []byte("x"), nil
-	})
-	if err != nil || hit || string(payload) != "x" {
-		t.Fatalf("payload=%s hit=%v err=%v", payload, hit, err)
+	c.Put(context.Background(), "k", 1, []byte("{}"))
+	if _, ok := c.Get(context.Background(), "k", 1); ok {
+		t.Fatal("a disabled cache returned a hit")
 	}
 }

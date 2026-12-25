@@ -27,7 +27,7 @@ func (r *Retriever) embedDeadline() time.Duration {
 	return DefaultEmbedDeadline
 }
 
-// factCandidates is the lexical fact source. It keeps the P0 behaviour: an
+// factCandidates is the lexical fact source. It keeps the original behaviour: an
 // all-terms query that matches nothing is retried as any-term.
 func (r *Retriever) factCandidates(ctx context.Context, scope domain.Scope, q domain.Query, want int) ([]Candidate, error) {
 	hits, err := r.Store.RecallFacts(ctx, scope, q)
@@ -41,7 +41,7 @@ func (r *Retriever) factCandidates(ctx context.Context, scope domain.Scope, q do
 		if err != nil {
 			return nil, err
 		}
-		hits = mergeFacts(hits, more, q.Limit)
+		hits = mergeHits(hits, more, q.Limit, func(h domain.FactHit) string { return h.ID })
 	}
 	out := make([]Candidate, 0, len(hits))
 	for i, h := range hits {
@@ -77,14 +77,14 @@ func (r *Retriever) eventCandidates(ctx context.Context, scope domain.Scope, q d
 		if err != nil {
 			return nil, err
 		}
-		hits = mergeEvents(hits, more, q.Limit)
+		hits = mergeHits(hits, more, q.Limit, func(h domain.EventHit) string { return h.ID })
 	}
 	out := make([]Candidate, 0, len(hits))
 	for i, h := range hits {
 		out = append(out, Candidate{
 			ID:         h.ID,
 			Kind:       "event",
-			Source:     "event_fts",
+			Source:     SourceJournal,
 			Rank:       i + 1,
 			Score:      h.Score,
 			Content:    h.Content,
@@ -197,42 +197,22 @@ func widen(q domain.Query, want, got int) bool {
 	return got < want
 }
 
-// mergeFacts keeps the all-terms hits in rank order and appends any-term hits
+// mergeHits keeps the all-terms hits in rank order and appends any-term hits
 // that are not already present, bounded by limit.
-func mergeFacts(primary, extra []domain.FactHit, limit int) []domain.FactHit {
+func mergeHits[H any](primary, extra []H, limit int, id func(H) string) []H {
 	seen := make(map[string]bool, len(primary))
-	out := append([]domain.FactHit(nil), primary...)
+	out := append([]H(nil), primary...)
 	for _, h := range primary {
-		seen[h.ID] = true
+		seen[id(h)] = true
 	}
 	for _, h := range extra {
-		if seen[h.ID] {
+		if seen[id(h)] {
 			continue
 		}
 		if limit > 0 && len(out) >= limit {
 			break
 		}
-		seen[h.ID] = true
-		out = append(out, h)
-	}
-	return out
-}
-
-// mergeEvents is mergeFacts for the journal source.
-func mergeEvents(primary, extra []domain.EventHit, limit int) []domain.EventHit {
-	seen := make(map[string]bool, len(primary))
-	out := append([]domain.EventHit(nil), primary...)
-	for _, h := range primary {
-		seen[h.ID] = true
-	}
-	for _, h := range extra {
-		if seen[h.ID] {
-			continue
-		}
-		if limit > 0 && len(out) >= limit {
-			break
-		}
-		seen[h.ID] = true
+		seen[id(h)] = true
 		out = append(out, h)
 	}
 	return out

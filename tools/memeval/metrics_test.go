@@ -200,6 +200,21 @@ func TestLoadDatasetRejectsMissingGold(t *testing.T) {
 	}
 }
 
+func TestTheCommandFailsUnderTheRegistryGate(t *testing.T) {
+	report := &Report{}
+	if err := checkRegistryGate(report); err != nil {
+		t.Fatalf("no registry instances: %v", err)
+	}
+	for hit, fails := range map[float64]bool{0.69: true, RegistryHitGate: false} {
+		report.Metrics.Registry = &registrySummary{Both: metricSummary{Mean: hit}, Gate: RegistryHitGate}
+		var out strings.Builder
+		printSummary(&out, report)
+		if err := checkRegistryGate(report); (err != nil) != fails || strings.Contains(out.String(), "FAIL") != fails {
+			t.Errorf("hit %v: err = %v, summary %q", hit, err, out.String())
+		}
+	}
+}
+
 func TestNoneJudgeIsUnavailable(t *testing.T) {
 	var judge Judge = NoneJudge{}
 	if judge.Name() != "none" {

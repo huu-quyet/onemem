@@ -6,6 +6,7 @@ import (
 
 	"github.com/huu-quyet/onemem/internal/domain"
 	"github.com/huu-quyet/onemem/internal/domain/event"
+	"github.com/huu-quyet/onemem/internal/usecase/memory"
 )
 
 // Store is the full persistence contract this suite checks. Production code
@@ -30,6 +31,16 @@ type Store interface {
 	RecallFactsVector(ctx context.Context, s domain.Scope, q domain.Query, vec []float32) ([]domain.FactHit, error)
 	// RecallEvents runs full-text search over the session journal.
 	RecallEvents(ctx context.Context, s domain.Scope, q domain.Query) ([]domain.EventHit, error)
+	// RecallDecisions runs full-text search over the decisions in force.
+	RecallDecisions(ctx context.Context, s domain.Scope, q domain.Query) ([]domain.DecisionHit, error)
+	// RecallLessons runs full-text search over the lessons.
+	RecallLessons(ctx context.Context, s domain.Scope, q domain.Query) ([]domain.LessonHit, error)
+	// RecallDecisionsVector ranks the same decisions by cosine similarity.
+	RecallDecisionsVector(ctx context.Context, s domain.Scope, q domain.Query, vec []float32) ([]domain.DecisionHit, error)
+	DecisionByID(ctx context.Context, s domain.Scope, id string) (domain.Decision, error)
+	SetDecisionEmbedding(ctx context.Context, s domain.Scope, id, model string, vec []float32) error
+	// Habits counts the turns in which the user worked with each entity.
+	Habits(ctx context.Context, s domain.Scope, q domain.HabitQuery) ([]domain.Habit, error)
 	// RecallFactsGraph expands from entities named in the query to facts linked
 	// to them through fact_entities, one to two hops. It returns no rows when no
 	// fact carries an entity link, so a store that never populated the graph
@@ -39,10 +50,8 @@ type Store interface {
 	// excludeSessionID, one per session, newest first.
 	RecentQueries(ctx context.Context, s domain.Scope, excludeSessionID string, limit int) ([]domain.QuerySample, error)
 	// WithSessionLock serializes compaction writes for one session and scope.
-	WithSessionLock(ctx context.Context, s domain.Scope, sessionID string, fn func() error) error
+	WithSessionLock(ctx context.Context, s domain.Scope, sessionID string, fn func(memory.CompactionTx) error) error
 	ListFacts(ctx context.Context, s domain.Scope) ([]domain.FactHit, error)
-	CloseFacts(ctx context.Context, s domain.Scope, ids []string) (int, error)
-	RedactEvents(ctx context.Context, s domain.Scope, ids []string) (int, error)
 
 	Forget(ctx context.Context, s domain.Scope, sel domain.ForgetSelector, dryRun bool) (domain.ForgetResult, error)
 	MaxCompactionGeneration(ctx context.Context, s domain.Scope, sessionID string) (int, error)
@@ -138,6 +147,9 @@ type Store interface {
 	IndexMeta(ctx context.Context) (domain.IndexMeta, error)
 	// PendingEmbeddings lists facts that still need a vector, oldest first.
 	PendingEmbeddings(ctx context.Context, limit int) ([]domain.WorkItem, error)
+	// DeferEmbedding takes a row that could not be embedded out of the queue for
+	// a while. kind is domain.EmbeddingKindFact or a registry kind.
+	DeferEmbedding(ctx context.Context, s domain.Scope, kind, id string) error
 	// SetFactEmbedding stores vec for one fact without touching the epoch; the
 	// worker bumps the hot epoch once per user after a batch commits.
 	SetFactEmbedding(ctx context.Context, s domain.Scope, factID, model string, vec []float32) error
@@ -187,11 +199,11 @@ type Store interface {
 	// coordinate can recover the window it covers.
 	Job(ctx context.Context, s domain.Scope, jobID string) (domain.Job, error)
 	// FinishJob records the outcome of a leased job.
-	FinishJob(ctx context.Context, s domain.Scope, jobID, status string, stats map[string]any, jobErr string) error
+	FinishJob(ctx context.Context, s domain.Scope, jobID, owner, status string, stats map[string]any, jobErr string) error
 	// RetryJob returns a leased job to the queue after a failure. It stays the
 	// user's open job (so later turns keep widening it or waiting behind it) and
 	// is not claimed again before notBefore.
-	RetryJob(ctx context.Context, s domain.Scope, jobID string, notBefore time.Time, stats map[string]any, jobErr string) error
+	RetryJob(ctx context.Context, s domain.Scope, jobID, owner string, notBefore time.Time, stats map[string]any, jobErr string) error
 
 	// DecayFacts lowers the confidence of the user's live facts by age, at most
 	// limit rows per call, and reports how many changed. See FactDecay.

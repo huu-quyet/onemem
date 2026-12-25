@@ -119,7 +119,7 @@ func newSkillListCmd() *cobra.Command {
 
 func newSkillAddCmd() *cobra.Command {
 	var (
-		owner, ownerAgent                           string
+		owner, ownerAgent, ownerGroup               string
 		dbURL, tenant, user, userRef                string
 		name, description, whenToUse, content, file string
 		status                                      string
@@ -161,7 +161,7 @@ func newSkillAddCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			rowOwner, err := domain.NewOwner(owner, ownerAgent)
+			rowOwner, err := domain.NewOwner(owner, ownerAgent, ownerGroup)
 			if err != nil {
 				return err
 			}
@@ -192,7 +192,7 @@ func newSkillAddCmd() *cobra.Command {
 			return nil
 		},
 	}
-	addOwnerFlags(cmd, &owner, &ownerAgent)
+	addOwnerFlags(cmd, &owner, &ownerAgent, &ownerGroup)
 	cmd.Flags().StringVar(&name, "name", "", "skill name (required)")
 	cmd.Flags().StringVar(&description, "description", "", "one line shown as context metadata (required)")
 	cmd.Flags().StringVar(&whenToUse, "when-to-use", "", "when the host should load this skill (required)")
@@ -296,9 +296,10 @@ func newSkillDeprecateCmd() *cobra.Command {
 	return cmd
 }
 
-func addOwnerFlags(cmd *cobra.Command, owner, agent *string) {
-	cmd.Flags().StringVar(owner, "owner", domain.OwnerUser, "whose memory this is: user|agent|tenant")
+func addOwnerFlags(cmd *cobra.Command, owner, agent, group *string) {
+	cmd.Flags().StringVar(owner, "owner", domain.OwnerUser, "whose memory this is: user|group|agent|tenant")
 	cmd.Flags().StringVar(agent, "owner-agent", "", "agent that owns it, with --owner agent")
+	cmd.Flags().StringVar(group, "owner-group", "", "group that owns it, with --owner group; the user has to be a member (onemem group add-member)")
 }
 
 func printSkill(cmd *cobra.Command, row domain.Skill, asJSON bool) error {
@@ -371,7 +372,7 @@ func newProcedureListCmd() *cobra.Command {
 
 func newProcedureAddCmd() *cobra.Command {
 	var (
-		owner, ownerAgent              string
+		owner, ownerAgent, ownerGroup  string
 		dbURL, tenant, user, userRef   string
 		name, goal, status             string
 		steps, guards, branches        []string
@@ -400,7 +401,7 @@ func newProcedureAddCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			rowOwner, err := domain.NewOwner(owner, ownerAgent)
+			rowOwner, err := domain.NewOwner(owner, ownerAgent, ownerGroup)
 			if err != nil {
 				return err
 			}
@@ -433,7 +434,7 @@ func newProcedureAddCmd() *cobra.Command {
 			return nil
 		},
 	}
-	addOwnerFlags(cmd, &owner, &ownerAgent)
+	addOwnerFlags(cmd, &owner, &ownerAgent, &ownerGroup)
 	cmd.Flags().StringVar(&name, "name", "", "procedure name (required)")
 	cmd.Flags().StringVar(&goal, "goal", "", "what running the procedure achieves (required)")
 	cmd.Flags().StringArrayVar(&steps, "step", nil, "ordered step (repeatable, required)")

@@ -10,8 +10,9 @@ import (
 	"github.com/huu-quyet/onemem/internal/domain"
 )
 
-// LookupIdempotency returns the unexpired record for the key under the tenant's
-// RLS context.
+// LookupIdempotency returns the user's unexpired record for the key. Keys are
+// per user: two users of one tenant may pick the same one, and a replay would
+// answer the second with the first one's receipt.
 func (s *Store) LookupIdempotency(ctx context.Context, scope domain.Scope, endpoint, key string) (domain.IdempotencyRecord, bool, error) {
 	var rec domain.IdempotencyRecord
 	var found bool
@@ -19,8 +20,8 @@ func (s *Store) LookupIdempotency(ctx context.Context, scope domain.Scope, endpo
 		var body string
 		err := tx.QueryRow(ctx, `
 			SELECT request_sha256, response_status, response_body FROM onemem.idempotency_keys
-			 WHERE tenant_id = $1 AND endpoint = $2 AND key = $3 AND expires_at > now()`,
-			scope.TenantID, endpoint, key).Scan(&rec.RequestSHA256, &rec.Status, &body)
+			 WHERE tenant_id = $1 AND user_id = $2 AND endpoint = $3 AND key = $4 AND expires_at > now()`,
+			scope.TenantID, scope.UserID, endpoint, key).Scan(&rec.RequestSHA256, &rec.Status, &body)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -42,10 +43,10 @@ func (s *Store) SaveIdempotency(ctx context.Context, scope domain.Scope, endpoin
 			return err
 		}
 		_, err := tx.Exec(ctx, `
-			INSERT INTO onemem.idempotency_keys (tenant_id, endpoint, key, request_sha256, response_status, response_body, expires_at)
-			VALUES ($1, $2, $3, $4, $5, $6, now() + $7 * interval '1 second')
-			ON CONFLICT (tenant_id, endpoint, key) DO NOTHING`,
-			scope.TenantID, endpoint, key, rec.RequestSHA256, rec.Status, string(rec.Body), ttl.Seconds())
+			INSERT INTO onemem.idempotency_keys (tenant_id, user_id, endpoint, key, request_sha256, response_status, response_body, expires_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, now() + $8 * interval '1 second')
+			ON CONFLICT (tenant_id, user_id, endpoint, key) DO NOTHING`,
+			scope.TenantID, scope.UserID, endpoint, key, rec.RequestSHA256, rec.Status, string(rec.Body), ttl.Seconds())
 		return err
 	})
 }

@@ -11,20 +11,24 @@
     with OneMem() as hub:
         hub.client.remember([...])
 
-``Client`` is the raw wire client; ``OneMemClient`` stamps identity and provenance.
+``Client`` is the raw wire client and ``AsyncClient`` its asyncio twin; ``OneMemClient``
+stamps identity and provenance. ``onemem.langchain`` plugs memory into a LangChain agent.
 """
 
+from .async_client import AsyncClient
+from .background import BackgroundWriter
 from .client import DEFAULT_TIMEOUT, Client
 from .embedded import EMBEDDED_TENANT_ID, EMBEDDED_USER_ID, EmbeddedHubError, OneMem, find_binary
 from .identity import Identity
 from .ids import deterministic_id, is_uuid, session_uuid, uuid7
-from .onemem_client import OneMemClient
+from .onemem_client import AsyncOneMemClient, OneMemClient
 from .redact import redact, redact_event
 from .errors import APIError, code_of, is_not_found
 from .events import (
     compaction_post,
     compaction_pre,
     decision,
+    lesson,
     normalize_tool_input,
     note,
     session_end,
@@ -37,6 +41,7 @@ from .types import (
     Accepted,
     CompactResult,
     Compaction,
+    CompactionJob,
     ContextBlock,
     Decision,
     Event,
@@ -45,6 +50,7 @@ from .types import (
     Filters,
     ForgetResult,
     ForgetSelector,
+    Habit,
     Note,
     Profile,
     RecallContext,
@@ -60,6 +66,9 @@ from .types import (
 __all__ = [
     "APIError",
     "Accepted",
+    "AsyncClient",
+    "AsyncOneMemClient",
+    "BackgroundWriter",
     "Client",
     "EMBEDDED_TENANT_ID",
     "EMBEDDED_USER_ID",
@@ -78,6 +87,7 @@ __all__ = [
     "uuid7",
     "CompactResult",
     "Compaction",
+    "CompactionJob",
     "ContextBlock",
     "DEFAULT_TIMEOUT",
     "Decision",
@@ -86,6 +96,7 @@ __all__ = [
     "Filters",
     "ForgetResult",
     "ForgetSelector",
+    "Habit",
     "Note",
     "Profile",
     "RecallContext",
@@ -100,6 +111,7 @@ __all__ = [
     "compaction_post",
     "compaction_pre",
     "decision",
+    "lesson",
     "is_not_found",
     "note",
     "session_end",

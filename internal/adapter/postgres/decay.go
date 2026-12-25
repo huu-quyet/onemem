@@ -43,6 +43,9 @@ func (s *Store) DecayFacts(ctx context.Context, scope domain.Scope, d domain.Fac
 	}
 	changed := 0
 	err := s.withTenant(ctx, scope, func(tx pgx.Tx) error {
+		if _, err := lockUser(ctx, tx, scope); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `
 			SELECT id::text, confidence,
 			       coalesce((extra->>'decayed_at')::timestamptz, created_at) AS since

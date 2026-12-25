@@ -18,3 +18,14 @@ func TestPlanCapsBudgetAtTenantPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestTopKNeverExceedsThePolicy(t *testing.T) {
+	pol := policy.Default()
+	pol.Retrieval.TopK = 8
+	for asked, want := range map[int]int{0: 8, 3: 3, 8: 8, 100000: 8} {
+		p, err := newPlan(Request{Query: "x", TopK: asked}, domain.Scope{}, pol)
+		if err != nil || p.query.TopK != want {
+			t.Errorf("top_k %d ran with %d, want %d (%v)", asked, p.query.TopK, want, err)
+		}
+	}
+}

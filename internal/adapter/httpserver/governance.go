@@ -1,8 +1,9 @@
 package httpserver
 
 import (
-	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -43,10 +44,7 @@ func (s *Server) handleForget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body forgetRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err != nil {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+	if !s.decodeBody(w, r, &body) {
 		return
 	}
 	sel := domain.ForgetSelector{
@@ -64,13 +62,18 @@ func (s *Server) handleForget(w http.ResponseWriter, r *http.Request) {
 		sel.Before = &before
 	}
 	dryRun := body.wantsDryRun(sel.Query != "")
+	// A trace written after the forget would name what was just forgotten.
+	s.recall.Traces.Flush(r.Context())
 	res, err := s.store.Forget(r.Context(), scopeOf(p), sel, dryRun)
 	if err != nil {
 		switch {
 		case errors.Is(err, domain.ErrNotFound):
 			writeError(w, r, http.StatusNotFound, "not_found", "session not found")
-		default:
+		case errors.Is(err, domain.ErrBadSelector):
 			writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+		default:
+			slog.Error("forget", "err", err)
+			writeError(w, r, http.StatusInternalServerError, "internal", "forget failed")
 		}
 		return
 	}
@@ -112,14 +115,16 @@ func (s *Server) handleCompact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body compactRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err != nil {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+	if !s.decodeBody(w, r, &body) {
 		return
 	}
 	if body.SessionID == "" {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "session_id is required")
+		return
+	}
+
+	if body.TargetTokens < memory.MinTargetTokens || body.TargetTokens > memory.MaxTargetTokens {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", fmt.Sprintf("target_tokens must be %d..%d", memory.MinTargetTokens, memory.MaxTargetTokens))
 		return
 	}
 
@@ -141,8 +146,12 @@ func (s *Server) handleCompact(w http.ResponseWriter, r *http.Request) {
 			if degrade == "" {
 				// A model-backed summary never runs inline: accept the request,
 				// finish it on the background queue, and let the client poll.
-				jobID := "cmp_" + requestIDFrom(r.Context())
-				s.compactions.Submit(jobID, s.store, scopeOf(p), body.SessionID, body.TargetTokens, summ)
+				jobID, ok := s.compactions.Submit(s.store, scopeOf(p), body.SessionID, body.TargetTokens, summ)
+				if !ok {
+					w.Header().Set("Retry-After", "30")
+					writeError(w, r, http.StatusTooManyRequests, "rate_limited", "too many compactions are waiting")
+					return
+				}
 				writeJSON(w, http.StatusAccepted, map[string]any{
 					"job_id":     jobID,
 					"status":     string(compactionRunning),
@@ -172,9 +181,13 @@ func (s *Server) handleCompact(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, domain.ErrNotFound):
 			writeError(w, r, http.StatusNotFound, "not_found", "session not found")
 		default:
-			writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+			slog.Error("compact failed", "request_id", requestIDFrom(r.Context()), "err", err)
+			writeError(w, r, http.StatusInternalServerError, "internal", "could not compact the session")
 		}
 		return
+	}
+	if res.Degraded == nil {
+		res.Degraded = []string{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"summary":        res.Summary,
@@ -193,18 +206,28 @@ func (s *Server) handleCompact(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// scopeOf is the only place that turns a principal into a store scope, so no
+// handler can leave out a part of the identity.
 func scopeOf(p auth.Principal) domain.Scope {
-	return domain.Scope{TenantID: p.TenantID, UserID: p.UserID, AgentID: p.AgentID}
+	return domain.Scope{TenantID: p.TenantID, UserID: p.UserID, AgentID: p.AgentID, ServiceID: p.ServiceID, Groups: p.Groups}
+}
+
+// scopeAs is scopeOf for the agent a request names; empty means any agent.
+func scopeAs(p auth.Principal, agentID string) domain.Scope {
+	scope := scopeOf(p)
+	scope.AgentID = agentID
+	return scope
 }
 
 // handleCompactionJob reports one background hub compaction. A client that got
 // 202 from POST /v1/compact polls here until status is done or failed.
 func (s *Server) handleCompactionJob(w http.ResponseWriter, r *http.Request) {
-	if _, ok := auth.FromContext(r.Context()); !ok {
+	p, ok := auth.FromContext(r.Context())
+	if !ok {
 		writeError(w, r, http.StatusUnauthorized, "unauthenticated", "missing principal")
 		return
 	}
-	job, found := s.compactions.Get(r.PathValue("id"))
+	job, found := s.compactions.Get(scopeOf(p), r.PathValue("id"))
 	if !found {
 		writeError(w, r, http.StatusNotFound, "not_found", "compaction job not found")
 		return
@@ -218,6 +241,9 @@ func (s *Server) handleCompactionJob(w http.ResponseWriter, r *http.Request) {
 	}
 	switch job.Status {
 	case compactionDone:
+		if job.Degraded == nil {
+			job.Degraded = []string{}
+		}
 		out["generation"] = job.Generation
 		out["tokens"] = job.Tokens
 		out["strategy"] = job.Strategy

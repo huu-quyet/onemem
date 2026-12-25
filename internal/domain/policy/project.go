@@ -3,6 +3,8 @@ package policy
 import (
 	"crypto/sha256"
 	"encoding/hex"
+
+	"github.com/huu-quyet/onemem/internal/domain"
 )
 
 // Narrow composes a tenant policy with a project policy. A project policy may
@@ -63,7 +65,9 @@ func Narrow(tenant, project Policy) Policy {
 	out.Capture.StrictCapture = tenant.Capture.StrictCapture && project.Capture.StrictCapture
 	out.Capture.ExtractEnabled = tenant.Capture.ExtractEnabled && project.Capture.ExtractEnabled
 
-	if tenant.RateLimit != nil || project.RateLimit != nil {
+	// The process limits that apply without a tenant value are not known here, so
+	// a project cannot be proven stricter than them and is left out.
+	if tenant.RateLimit != nil && project.RateLimit != nil {
 		out.RateLimit = narrowRateLimit(tenant.RateLimit, project.RateLimit)
 	}
 	if tenant.Extract != nil || project.Extract != nil {
@@ -167,83 +171,82 @@ func narrowC6(tenant, project *SemanticCachePolicy) *SemanticCachePolicy {
 }
 
 func narrowRateLimit(tenant, project *RateLimit) *RateLimit {
-	if tenant == nil {
-		return project
-	}
-	if project == nil {
-		return tenant
-	}
 	out := *tenant
-	if project.PerUserRPS != nil {
-		if out.PerUserRPS == nil || *project.PerUserRPS < *out.PerUserRPS {
-			v := *project.PerUserRPS
-			out.PerUserRPS = &v
-		}
+	if project.PerUserRPS != nil && out.PerUserRPS != nil && *project.PerUserRPS < *out.PerUserRPS {
+		v := *project.PerUserRPS
+		out.PerUserRPS = &v
 	}
-	if project.PerUserBurst != nil {
-		if out.PerUserBurst == nil || *project.PerUserBurst < *out.PerUserBurst {
-			v := *project.PerUserBurst
-			out.PerUserBurst = &v
-		}
+	if project.PerUserBurst != nil && out.PerUserBurst != nil && *project.PerUserBurst < *out.PerUserBurst {
+		v := *project.PerUserBurst
+		out.PerUserBurst = &v
 	}
 	return &out
 }
 
+// narrowBudget picks the smaller daily budget. Zero and unset mean unlimited,
+// so they never beat a real limit.
+func narrowBudget(tenant, project *int64) *int64 {
+	if project == nil || *project <= 0 {
+		return tenant
+	}
+	if tenant == nil || *tenant <= 0 || *project < *tenant {
+		v := *project
+		return &v
+	}
+	return tenant
+}
+
+// raiseFloor and lowerCap compare a project value with what is in force for the
+// tenant: its own value, or the default when it left the field unset.
+func raiseFloor(tenant, project *float64, def float64) *float64 {
+	if project == nil || *project <= valueOr(tenant, def) {
+		return tenant
+	}
+	v := *project
+	return &v
+}
+
+func lowerCap(tenant, project *float64, def float64) *float64 {
+	if project == nil || *project >= valueOr(tenant, def) {
+		return tenant
+	}
+	v := *project
+	return &v
+}
+
+func valueOr(v *float64, def float64) float64 {
+	if v == nil {
+		return def
+	}
+	return *v
+}
+
 func narrowExtract(tenant, project *ExtractPolicy) *ExtractPolicy {
 	if tenant == nil {
-		return project
+		tenant = &ExtractPolicy{}
 	}
 	if project == nil {
 		return tenant
 	}
 	out := *tenant
-	if project.BudgetTokensPerDay != nil {
-		if out.BudgetTokensPerDay == nil || *project.BudgetTokensPerDay < *out.BudgetTokensPerDay {
-			v := *project.BudgetTokensPerDay
-			out.BudgetTokensPerDay = &v
-		}
+	out.BudgetTokensPerDay = narrowBudget(tenant.BudgetTokensPerDay, project.BudgetTokensPerDay)
+	// Unset means off, so a project can only turn auto-accept off.
+	if tenant.AutoAccept != nil && *tenant.AutoAccept && project.AutoAccept != nil && !*project.AutoAccept {
+		off := false
+		out.AutoAccept = &off
 	}
-	if project.AutoAccept != nil {
-		if out.AutoAccept == nil {
-			v := *project.AutoAccept
-			out.AutoAccept = &v
-		} else if *out.AutoAccept {
-			v := *out.AutoAccept && *project.AutoAccept
-			out.AutoAccept = &v
-		}
-	}
-	if project.MinConfidence != nil {
-		if out.MinConfidence == nil || *project.MinConfidence > *out.MinConfidence {
-			v := *project.MinConfidence
-			out.MinConfidence = &v
-		}
-	}
-	if project.NoveltyThreshold != nil {
-		if out.NoveltyThreshold == nil || *project.NoveltyThreshold > *out.NoveltyThreshold {
-			v := *project.NoveltyThreshold
-			out.NoveltyThreshold = &v
-		}
-	}
-	if project.DedupeThreshold != nil {
-		if out.DedupeThreshold == nil || *project.DedupeThreshold > *out.DedupeThreshold {
-			v := *project.DedupeThreshold
-			out.DedupeThreshold = &v
-		}
-	}
+	out.MinConfidence = raiseFloor(tenant.MinConfidence, project.MinConfidence, DefaultAutoAcceptConfidence)
+	out.NoveltyThreshold = raiseFloor(tenant.NoveltyThreshold, project.NoveltyThreshold, DefaultNoveltyThreshold)
+	out.DedupeThreshold = raiseFloor(tenant.DedupeThreshold, project.DedupeThreshold, DefaultDedupeThreshold)
 	// A project may only slow reinforcement down, never make its facts gain
 	// confidence faster than the tenant allows.
-	if project.ReinforceRate != nil {
-		if out.ReinforceRate == nil || *project.ReinforceRate < *out.ReinforceRate {
-			v := *project.ReinforceRate
-			out.ReinforceRate = &v
-		}
-	}
+	out.ReinforceRate = lowerCap(tenant.ReinforceRate, project.ReinforceRate, domain.DefaultReinforceRate)
 	return &out
 }
 
 func narrowModels(tenant, project *Models) *Models {
 	if tenant == nil {
-		return project
+		tenant = &Models{}
 	}
 	if project == nil {
 		return tenant
@@ -259,12 +262,7 @@ func narrowModels(tenant, project *Models) *Models {
 			if s.Profile == "" {
 				s.Profile = project.Summary.Profile
 			}
-			if project.Summary.BudgetTokensPerDay != nil {
-				if s.BudgetTokensPerDay == nil || *project.Summary.BudgetTokensPerDay < *s.BudgetTokensPerDay {
-					v := *project.Summary.BudgetTokensPerDay
-					s.BudgetTokensPerDay = &v
-				}
-			}
+			s.BudgetTokensPerDay = narrowBudget(s.BudgetTokensPerDay, project.Summary.BudgetTokensPerDay)
 		}
 		out.Summary = &s
 	}

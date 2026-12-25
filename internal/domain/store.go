@@ -14,10 +14,16 @@ var (
 	ErrUnknownSession  = errors.New("unknown_session")
 	ErrSessionMismatch = errors.New("session_mismatch")
 	ErrNotFound        = errors.New("not_found")
+	// ErrEventConflict reports an event id that is already stored with other content.
+	ErrEventConflict = errors.New("event_id_conflict")
+	// ErrMixedSessions reports a batch whose events name more than one session.
+	ErrMixedSessions = errors.New("batch mixes sessions")
 	// ErrForgottenSource reports that a candidate's source events were
 	// forgotten or redacted after the candidate was written. Accepting it would
 	// resurrect text the user asked to erase.
 	ErrForgottenSource = errors.New("forgotten_source")
+	// ErrBadSelector reports a forget selector that names nothing or too much.
+	ErrBadSelector = errors.New("forget: exactly one selector is required")
 	// ErrBadCandidateState reports a status transition the lifecycle does not
 	// allow (for example rejecting an already accepted candidate).
 	ErrBadCandidateState = errors.New("bad_candidate_state")
@@ -33,12 +39,17 @@ type Scope struct {
 	// Project-scoped facts and decisions are visible only when this key matches
 	// theirs; a request without a key sees no project-scoped rows at all.
 	ScopeKey string
-	// CanShare lets the principal change memory owned by an agent or the whole
-	// tenant. Reading shared memory does not need it.
+	// CanShare lets the principal change memory owned by a group, an agent or the
+	// whole tenant. Reading shared memory does not need it.
 	CanShare bool
+	// Groups are the groups the credential vouches for in this request. The stored
+	// memberships of the user count as well.
+	Groups GroupRefs
+	// ServiceID is the service principal acting for UserID, kept for the audit log.
+	ServiceID string
 }
 
-// Session is the hub-side session row (branch_id is always zero in P0).
+// Session is the hub-side session row (branch_id is always zero).
 type Session struct {
 	ID              string
 	TenantID        string
@@ -89,6 +100,8 @@ type Query struct {
 	// (valid_from <= ValidAt < valid_to) instead of only the current ones.
 	// Tombstoned facts (tx_to set) are never returned.
 	ValidAt *time.Time
+	// Proposed adds decisions nobody has accepted yet to a decision recall.
+	Proposed bool
 }
 
 // FactHit is one recalled fact with provenance. Vector is set only by the
@@ -163,7 +176,25 @@ type Decision struct {
 	SessionID      string
 	EventID        string
 	SourceEventIDs []string
-	CreatedAt      time.Time
+	// ValidFrom and ValidTo bound the time the decision was in force. Both are
+	// nil for one that was never accepted.
+	ValidFrom *time.Time
+	ValidTo   *time.Time
+	CreatedAt time.Time
+}
+
+// Decision statuses.
+const (
+	DecisionProposed   = "proposed"
+	DecisionAccepted   = "accepted"
+	DecisionRejected   = "rejected"
+	DecisionSuperseded = "superseded"
+)
+
+// DecisionHit is one register match with its lexical score.
+type DecisionHit struct {
+	Decision
+	Score float64
 }
 
 // Lesson is a durable lesson learned, projected from the note or decision that
@@ -180,6 +211,12 @@ type Lesson struct {
 	Confidence     float64
 	SourceEventIDs []string
 	CreatedAt      time.Time
+}
+
+// LessonHit is a lesson with its lexical score.
+type LessonHit struct {
+	Lesson
+	Score float64
 }
 
 // ForgetSelector picks rows to tombstone. Exactly one selector is required:
@@ -205,6 +242,10 @@ type PurgeResult struct {
 	// an episode copies turn text, tool input and output, so it cannot outlive
 	// the journal content it was projected from.
 	Episodes int
+	// Decisions, Lessons and Habits count rows deleted for the same reason.
+	Decisions int
+	Lessons   int
+	Habits    int
 }
 
 // ForgetResult counts what a forget request changed (or would change).
@@ -294,6 +335,8 @@ type FactInput struct {
 	// ReinforceRate is the policy's extract.reinforce_rate, applied when the
 	// fact restates a live one (ReinforceConfidence). Zero uses the default.
 	ReinforceRate float64
+	Tags          []string
+	AgentID       string
 }
 
 // Consolidation outcomes.

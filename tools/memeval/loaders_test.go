@@ -49,6 +49,21 @@ func TestLoadLongMemEval(t *testing.T) {
 	}
 }
 
+func TestLoadLongMemEvalMarksUnanswerableQuestions(t *testing.T) {
+	raw := `[{"question_id":"q1","question":"a?","answer":"a","haystack_session_ids":["s"],"haystack_sessions":[[{"role":"user","content":"x"}]],"answer_session_ids":["s"]},
+	         {"question_id":"q2_abs","question":"b?","answer":"not mentioned","haystack_session_ids":["s"],"haystack_sessions":[[{"role":"user","content":"y"}]],"answer_session_ids":["s"]}]`
+	instances, err := loaders.LoadLongMemEval(strings.NewReader(raw), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instances[0].Abstain || len(instances[0].GoldSessions) != 1 {
+		t.Fatalf("q1 = %+v, want an answerable question", instances[0])
+	}
+	if !instances[1].Abstain || len(instances[1].GoldSessions) != 0 {
+		t.Fatalf("q2_abs = %+v, want an abstention without gold sessions", instances[1])
+	}
+}
+
 func TestLoadLongMemEvalHonoursLimit(t *testing.T) {
 	raw := `[{"question_id":"q1","question":"a?","answer":"a","haystack_sessions":[[{"role":"user","content":"x"}]],"answer_session_ids":[]},
 	         {"question_id":"q2","question":"b?","answer":"b","haystack_sessions":[[{"role":"user","content":"y"}]],"answer_session_ids":[]}]`

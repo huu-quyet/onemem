@@ -14,6 +14,8 @@ import (
 // never sees a raw path: adapters hash (cwd, git remote) and send the result.
 var scopeKeyPattern = regexp.MustCompile(`^prj_[0-9a-f]{16}$`)
 
+var hostRefPattern = regexp.MustCompile(`^[A-Za-z0-9._:/-]{1,128}$`)
+
 // ProjectScopeKey derives the stable project key from an adapter's working
 // directory and git origin remote. Only the hash leaves the machine, so one
 // project maps to one key across sessions without storing a filesystem path.
@@ -28,6 +30,16 @@ func ProjectScopeKey(cwd, gitRemote string) string {
 // A caller-supplied path or arbitrary string is rejected rather than stored.
 func ValidateScopeKey(key string) bool {
 	return key == "" || scopeKeyPattern.MatchString(key)
+}
+
+// ValidHostRef reports whether ref is empty or an id the journal accepts for a
+// turn or a run: host_ref in the event schema, and not a credential.
+func ValidHostRef(ref string) bool {
+	if ref == "" {
+		return true
+	}
+	_, secret := event.DetectSecret(ref)
+	return !secret && hostRefPattern.MatchString(ref)
 }
 
 // EventScopeKey is the project key an event carries in x-exp.scope_key, or ""

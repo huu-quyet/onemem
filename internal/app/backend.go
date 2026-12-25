@@ -41,6 +41,7 @@ func newAuthenticator(ctx context.Context, cfg config.Config, st *postgres.Store
 			Audience:    cfg.JWTAudience,
 			JIT:         cfg.JITEnabled,
 			TenantRegex: cfg.JITTenantPattern,
+			GroupsClaim: cfg.JWTGroupsClaim,
 		}, st, jwks)
 	case config.ModeHubManaged:
 		return auth.NewAPIKey(st)

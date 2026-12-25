@@ -2,10 +2,12 @@ package cli
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 
 	"github.com/spf13/cobra"
 
+	"github.com/huu-quyet/onemem/internal/platform/config"
 	"github.com/huu-quyet/onemem/internal/platform/version"
 )
 
@@ -31,8 +33,21 @@ func NewRoot() *cobra.Command {
 		Short:         "Self-hosted external memory for any agent, framework or harness",
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		// The server always logs in the configured format. Other commands keep
+		// plain warnings on a terminal unless a setting asks for more.
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Name() != "serve" && logLevel == "" && !config.LoggingRequested() {
+				return nil
+			}
+			logger, err := config.Logger(os.Stderr, logLevel)
+			if err != nil {
+				return err
+			}
+			slog.SetDefault(logger)
+			return nil
+		},
 	}
-	root.PersistentFlags().StringVar(&logLevel, "log-level", "info", "log level (debug|info|warn|error)")
+	root.PersistentFlags().StringVar(&logLevel, "log-level", "", "log level: debug, info, warn or error (default ONEMEM_LOG_LEVEL, then info)")
 
 	root.AddCommand(
 		newVersionCmd(),
@@ -44,6 +59,7 @@ func NewRoot() *cobra.Command {
 		newTenantCmd(),
 		newUserCmd(),
 		newTokenCmd(),
+		newGroupCmd(),
 		newAuditCmd(),
 		newExportCmd(),
 		newMCPCmd(),

@@ -36,9 +36,6 @@ test -s "$dump" || { echo "drill: backup produced no file" >&2; exit 1; }
 
 echo "drill: restoring into ${scratch}"
 psql "$admin_dsn" -qc "CREATE DATABASE ${scratch}"
-# The vector extension is not part of the dump's schema ownership; create it
-# first so restored vector columns resolve.
-psql "$scratch_dsn" -qc "CREATE EXTENSION IF NOT EXISTS vector"
 "$here/backup-restore.sh" restore --pg "$scratch_dsn" "$dump"
 
 echo "drill: doctor on the restored copy"

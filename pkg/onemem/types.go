@@ -108,14 +108,20 @@ type Filters struct {
 
 // RecallRequest asks for the memories relevant to Query.
 type RecallRequest struct {
-	Query          string   `json:"query"`
-	AgentID        string   `json:"-"`
-	SessionID      string   `json:"-"`
+	Query     string `json:"query"`
+	AgentID   string `json:"-"`
+	SessionID string `json:"-"`
+	// ScopeKey names the project: "prj_" and 16 lowercase hex characters.
+	ScopeKey       string   `json:"-"`
 	BudgetTokens   int      `json:"budget_tokens,omitempty"`
 	Kinds          []string `json:"kinds,omitempty"`
 	Filters        Filters  `json:"filters,omitempty"`
 	TopK           int      `json:"top_k,omitempty"`
 	IncludeContext bool     `json:"include_context,omitempty"`
+	// TurnID and RunID are the ids you put on the events of this turn. They
+	// label the trace of the recall and do not change the answer.
+	TurnID string `json:"turn_id,omitempty"`
+	RunID  string `json:"run_id,omitempty"`
 }
 
 // Provenance lists the events a recalled item was derived from.
@@ -134,6 +140,8 @@ type RecallItem struct {
 	ValidTo    *time.Time `json:"valid_to,omitempty"`
 	Provenance Provenance `json:"provenance"`
 	Tokens     int        `json:"tokens"`
+	// Status is set on decisions: accepted, or proposed when asked for by kind.
+	Status string `json:"status,omitempty"`
 }
 
 // ContextBlock names one block of the rendered context.
@@ -161,11 +169,30 @@ type CacheInfo struct {
 
 // RecallResponse is the hub's answer to a recall.
 type RecallResponse struct {
-	Items     []RecallItem   `json:"items"`
-	Context   *RecallContext `json:"context,omitempty"`
-	Cache     CacheInfo      `json:"cache"`
-	Degraded  []string       `json:"degraded,omitempty"`
-	RequestID string         `json:"request_id"`
+	Items    []RecallItem   `json:"items"`
+	Context  *RecallContext `json:"context,omitempty"`
+	Cache    CacheInfo      `json:"cache"`
+	Degraded []string       `json:"degraded,omitempty"`
+	// TraceID names this recall in [Client.Feedback]. Empty when the hub keeps no
+	// traces.
+	TraceID   string `json:"trace_id,omitempty"`
+	RequestID string `json:"request_id"`
+}
+
+// Verdicts for [FeedbackRequest].
+const (
+	VerdictUseful     = "useful"
+	VerdictIrrelevant = "irrelevant"
+	VerdictWrong      = "wrong"
+	VerdictOutdated   = "outdated"
+)
+
+// FeedbackRequest judges what one recall returned.
+type FeedbackRequest struct {
+	TraceID string `json:"trace_id"`
+	// ItemIDs are the judged items; empty judges the whole answer.
+	ItemIDs []string `json:"item_ids,omitempty"`
+	Verdict string   `json:"verdict"`
 }
 
 // ForgetSelector names what to forget. At least one field must be set.
@@ -173,14 +200,19 @@ type ForgetSelector struct {
 	EventIDs  []string `json:"event_ids,omitempty"`
 	FactIDs   []string `json:"fact_ids,omitempty"`
 	SessionID string   `json:"session_id,omitempty"`
+	// Query forgets what matches a text; look at the dry run first.
+	Query string `json:"query,omitempty"`
+	// Before forgets facts created before this time; the journal stays.
+	Before *time.Time `json:"before,omitempty"`
 }
 
-// ForgetRequest asks the hub to forget memories. DryRun reports what would be
-// forgotten without hiding anything.
+// ForgetRequest asks the hub to forget memories.
 type ForgetRequest struct {
 	Selector ForgetSelector `json:"selector"`
 	Reason   string         `json:"reason,omitempty"`
-	DryRun   bool           `json:"dry_run"`
+	// DryRun reports what would be forgotten without hiding anything. Nil means
+	// true for every selector; only new(false) forgets.
+	DryRun *bool `json:"dry_run,omitempty"`
 	// IdempotencyKey is sent as the Idempotency-Key header. When empty the
 	// client generates one per call and reuses it across its own retries, so a
 	// retried forget never runs twice.
@@ -215,8 +247,11 @@ type EventRange struct {
 	ToSeq   int64 `json:"to_seq"`
 }
 
-// CompactResult is the outcome of a compaction.
+// CompactResult is the outcome of a compaction. When JobID is set the compaction
+// still runs in the background, Status is "running" and there is no summary yet.
 type CompactResult struct {
+	JobID          string     `json:"job_id,omitempty"`
+	Status         string     `json:"status,omitempty"`
 	Summary        string     `json:"summary"`
 	Generation     int        `json:"generation"`
 	Tokens         int        `json:"tokens"`
@@ -225,6 +260,24 @@ type CompactResult struct {
 	EventRange     EventRange `json:"event_range"`
 	CacheEpochCold int64      `json:"cache_epoch_cold"`
 	RequestID      string     `json:"request_id"`
+}
+
+// CompactionJob is the state of a background compaction. Status is "running",
+// "done" or "failed". A done job has the result fields, a failed one has Error.
+type CompactionJob struct {
+	JobID      string    `json:"job_id"`
+	SessionID  string    `json:"session_id"`
+	Status     string    `json:"status"`
+	CreatedAt  time.Time `json:"created_at"`
+	Generation int       `json:"generation,omitempty"`
+	Tokens     int       `json:"tokens,omitempty"`
+	Strategy   string    `json:"strategy,omitempty"`
+	// Model is the summarizer, "heuristic" for a fallback.
+	Model         string   `json:"model,omitempty"`
+	PromptVersion string   `json:"prompt_version,omitempty"`
+	Degraded      []string `json:"degraded,omitempty"`
+	Error         string   `json:"error,omitempty"`
+	RequestID     string   `json:"request_id"`
 }
 
 // Profile is the active profile of one user and agent, as GET /v1/profile
@@ -252,19 +305,52 @@ type RetainRequest struct {
 	SessionID string `json:"session_id,omitempty"`
 	// TurnID, RunID and ParentRunID are the caller's own ids for the user
 	// request and the agent execution that produced these messages.
-	TurnID      string         `json:"turn_id,omitempty"`
-	RunID       string         `json:"run_id,omitempty"`
-	ParentRunID string         `json:"parent_run_id,omitempty"`
-	Content     string         `json:"content,omitempty"`
-	Messages    []Message      `json:"messages,omitempty"`
-	Metadata    map[string]any `json:"metadata,omitempty"`
+	TurnID      string    `json:"turn_id,omitempty"`
+	RunID       string    `json:"run_id,omitempty"`
+	ParentRunID string    `json:"parent_run_id,omitempty"`
+	Content     string    `json:"content,omitempty"`
+	Messages    []Message `json:"messages,omitempty"`
+	// Entities are what this turn really worked with; they feed Habits.
+	Entities []Entity       `json:"entities,omitempty"`
+	Metadata map[string]any `json:"metadata,omitempty"`
 	// Replay imports messages whose timestamps are more than 24 h old.
 	Replay bool `json:"-"`
 }
 
+// Entity is a person, workspace, tool or other thing the user worked with in one
+// turn. Kind and Type match ^[a-z][a-z0-9_]{0,31}$.
+type Entity struct {
+	Kind  string `json:"kind"`
+	Type  string `json:"type,omitempty"`
+	ID    string `json:"id"`
+	Name  string `json:"name,omitempty"`
+	Alias string `json:"alias,omitempty"`
+}
+
+// Habit is an entity the user keeps working with. Count is a number of turns.
+type Habit struct {
+	Kind     string    `json:"kind"`
+	Type     string    `json:"type,omitempty"`
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	Aliases  []string  `json:"aliases,omitempty"`
+	Count    int       `json:"count"`
+	LastSeen time.Time `json:"last_seen"`
+}
+
+// HabitQuery filters Habits; zero values do not filter.
+type HabitQuery struct {
+	Kind, Type, AgentID, ScopeKey string
+	Since                         time.Time
+	MinCount                      int
+	// Limit caps the entities of each kind; 0 uses the hub default of 50.
+	Limit int
+}
+
 // Message is one conversation message to retain.
 type Message struct {
-	// ID makes a retry idempotent; leave it empty to always record a new turn.
+	// ID makes a repeated call idempotent. Without one the client picks an id, so
+	// its own retries store the message once and a new call records a new turn.
 	ID        string `json:"id,omitempty"`
 	Role      string `json:"role"`
 	Content   string `json:"content"`

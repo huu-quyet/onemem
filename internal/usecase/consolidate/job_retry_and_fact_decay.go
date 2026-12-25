@@ -3,9 +3,12 @@ package consolidate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/huu-quyet/onemem/internal/domain"
+	"github.com/huu-quyet/onemem/internal/domain/llm"
+	"github.com/huu-quyet/onemem/internal/usecase/extract"
 )
 
 // errPermanent marks a job failure no retry can fix.
@@ -19,6 +22,19 @@ func (w *Worker) retryAt(job domain.Job, cause error, now time.Time) (time.Time,
 		return time.Time{}, false
 	}
 	return now.Add(RetryDelay(w.cfg.RetryBase, w.cfg.RetryMax, job.Attempts)), true
+}
+
+// modelOutage is the failure behind a window the model never read, or nil. What
+// the rules found is stored already; without another attempt the rest would be
+// lost. A spent budget or an unusable answer would only repeat, so neither counts.
+func modelOutage(degraded []string) error {
+	for _, code := range degraded {
+		switch code {
+		case llm.CodeUnavailable, llm.CodeTimeout, llm.CodeUnauthorized, extract.DegradedBudgetStore:
+			return fmt.Errorf("consolidate: window not read by the model: %s", code)
+		}
+	}
+	return nil
 }
 
 // RetryDelay is base·2^(attempt−1), capped at max. attempt counts from 1.
@@ -43,7 +59,7 @@ func RetryDelay(base, max time.Duration, attempt int) time.Duration {
 // write fails the lease still expires, and the claim retries or fails the job
 // under the same attempts cap, so the window is not lost either way.
 func (w *Worker) retryJob(ctx context.Context, scope domain.Scope, jobID string, notBefore time.Time, stats Stats, cause error) {
-	if err := w.st.RetryJob(ctx, scope, jobID, notBefore, statsPayload(stats), errText(cause)); err != nil {
+	if err := w.st.RetryJob(ctx, scope, jobID, w.cfg.Owner, notBefore, statsPayload(stats), errText(cause)); err != nil {
 		w.log.Warn("retry job failed", "job", jobID, "err", err)
 	}
 }

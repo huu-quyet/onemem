@@ -116,3 +116,14 @@ func TestIdempotencyKeyLengthLimit(t *testing.T) {
 		t.Fatalf("oversized key: %d %v", resp.StatusCode, out)
 	}
 }
+
+func TestOversizedBodyIsTooLargeWithAndWithoutAKey(t *testing.T) {
+	ts, _ := newTestServerWithCache(t, cache.NewNop())
+	body := `{"session_id":"` + strings.Repeat("x", 8<<20) + `"}`
+	for _, key := range []string{"", "k-large"} {
+		resp, out := postWithKey(t, ts, "/v1/compact", key, body)
+		if resp.StatusCode != http.StatusRequestEntityTooLarge || errorCode(out) != "payload_too_large" {
+			t.Errorf("key %q: %d %v, want 413", key, resp.StatusCode, out)
+		}
+	}
+}

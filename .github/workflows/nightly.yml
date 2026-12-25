@@ -1,6 +1,6 @@
 name: nightly
 
-# Race detection, the §11 performance ceilings, the security smoke test
+# Race detection, the performance ceilings, the security smoke test
 # and the fuzz targets are too slow for every push. The evaluation
 # harness is deliberately not scheduled here: it needs a model-backed judge and
 # a dataset download, so it stays a local, recorded exercise.

@@ -47,7 +47,7 @@ func TestValidateRejectsRecallBudgetAboveInput(t *testing.T) {
 	}
 }
 
-// Phase 4 added hub compaction, so the mode is now valid. Unknown modes must
+// Hub compaction is a valid mode. Unknown modes must
 // still be rejected.
 func TestValidateAcceptsHubCompaction(t *testing.T) {
 	p := Default()
@@ -79,7 +79,7 @@ func TestLoadEmptyUsesDefaults(t *testing.T) {
 	}
 }
 
-// A policy that never configures the optional P2 stages must keep its exact
+// A policy that never configures the optional stages must keep its exact
 // hash, otherwise adding the fields would invalidate every C2/C3 entry.
 func TestDefaultPolicyHashIsFrozen(t *testing.T) {
 	v, err := Version(Default())

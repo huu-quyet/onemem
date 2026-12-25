@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/huu-quyet/onemem/internal/domain"
 )
@@ -35,9 +36,9 @@ func (s *Store) DueForPurge(ctx context.Context, olderThan time.Duration, limit 
 	return out, rows.Err()
 }
 
-// PurgeShortRetention redacts one batch of short-retention content for a
-// tenant. Rows marked legal_hold are never selected, and closed facts keep
-// their validity history so provenance stays honest.
+// PurgeShortRetention erases one batch of short-retention events and facts of a
+// tenant, with everything derived from them. A row that also rests on a
+// legal_hold source stays.
 func (s *Store) PurgeShortRetention(ctx context.Context, tenantID string, batch int, olderThan time.Duration) (domain.PurgeResult, error) {
 	if _, err := uuid.Parse(tenantID); err != nil {
 		return domain.PurgeResult{}, fmt.Errorf("purge: invalid tenant id")
@@ -63,61 +64,48 @@ func (s *Store) PurgeShortRetention(ctx context.Context, tenantID string, batch 
 	if err := tx.QueryRow(ctx, `SELECT now() - $1::interval`, intervalArg(olderThan)).Scan(&cutoff); err != nil {
 		return res, fmt.Errorf("purge cutoff: %w", err)
 	}
-	rows, err := tx.Query(ctx, `
-		SELECT facts, events FROM onemem.purge_short_retention($1::uuid, $2, $3)`,
-		tenantID, cutoff, batch)
+	target := erasure{tenantID: tenantID, keepHeld: true}
+	const due = ` AND privacy->>'retention_class' = 'short' AND `
+	if target.events, err = purgeIDs(ctx, tx, `SELECT id::text FROM onemem.events
+		WHERE tenant_id = $1`+due+`received_at < $2 AND content IS DISTINCT FROM '[REDACTED]'
+		ORDER BY received_at LIMIT $3`, tenantID, cutoff, batch); err != nil {
+		return res, err
+	}
+	// A fact is short-lived in its own right when one of its sources was.
+	if target.facts, err = purgeIDs(ctx, tx, `SELECT id::text FROM onemem.memory_facts
+		WHERE tenant_id = $1`+due+`created_at < $2 AND statement <> '[REDACTED]'
+		ORDER BY created_at LIMIT $3`, tenantID, cutoff, batch); err != nil {
+		return res, err
+	}
+	if len(target.events)+len(target.facts) == 0 {
+		return res, nil
+	}
+	done, err := erase(ctx, tx, target)
 	if err != nil {
 		return res, fmt.Errorf("purge retention: %w", err)
 	}
-	if rows.Next() {
-		var facts, events int64
-		if err := rows.Scan(&facts, &events); err != nil {
-			rows.Close()
-			return res, err
-		}
-		res.Facts = int(facts)
-		res.Events = int(events)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	res.Events = len(done.events) - done.summaries
+	res.Facts = len(done.factIDs)
+	res.Episodes, res.Lessons, res.Decisions, res.Habits = done.episodes, done.lessons, done.decisions, done.habits
+	if err := settleErasure(ctx, tx, target); err != nil {
 		return res, err
 	}
-	if res.Facts > 0 {
-		if err := pruneRedactedEntities(ctx, tx, tenantID); err != nil {
-			return res, fmt.Errorf("purge entities: %w", err)
-		}
-	}
-
-	// An episode quotes the turns it was built from, so it goes with the first
-	// short-retention event it cites that passed the cutoff, whether that event
-	// was redacted in this batch or an earlier one. The tenant setting above
-	// keeps the DELETE under row level security.
-	tag, err := tx.Exec(ctx, `
-		DELETE FROM onemem.episodes
-		 WHERE id IN (
-		   SELECT ep.id FROM onemem.episodes ep
-		    WHERE ep.tenant_id = $1::uuid
-		      AND EXISTS (
-		            SELECT 1 FROM onemem.events e
-		             WHERE e.tenant_id = ep.tenant_id
-		               AND e.id = ANY (ep.event_ids)
-		               AND coalesce(e.privacy->>'retention_class', '') = 'short'
-		               AND e.received_at < $2)
-		    ORDER BY ep.started_at
-		    LIMIT $3)`, tenantID, cutoff, batch)
-	if err != nil {
-		return res, fmt.Errorf("purge episodes: %w", err)
-	}
-	res.Episodes = int(tag.RowsAffected())
-
-	if res.Facts > 0 || res.Events > 0 || res.Episodes > 0 {
-		if err := appendAuditTx(ctx, tx, tenantID, "system", "retention",
-			"memory.purge", "tenant", tenantID,
-			map[string]any{"facts": res.Facts, "events": res.Events, "episodes": res.Episodes}); err != nil {
-			return res, err
-		}
+	if err := appendAuditTx(ctx, tx, tenantID, "system", "retention",
+		"memory.purge", "tenant", tenantID,
+		map[string]any{"facts": res.Facts, "events": res.Events, "episodes": res.Episodes,
+			"decisions": res.Decisions, "lessons": res.Lessons, "habits": res.Habits,
+			"candidates": done.candidates, "profiles": done.profiles, "summaries": done.summaries}); err != nil {
+		return res, err
 	}
 	return res, tx.Commit(ctx)
+}
+
+func purgeIDs(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]string, error) {
+	rows, err := tx.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("select rows to purge: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // intervalArg renders a duration as a PostgreSQL interval literal. Passing a

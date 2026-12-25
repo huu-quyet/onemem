@@ -18,7 +18,7 @@ func TestRetainRecordsTurnsInOneSession(t *testing.T) {
 		{"role": "user", "content": "we ship on Fridays"},
 		{"role": "assistant", "content": "noted"},
 	}}, &out)
-	if out.SessionID == "" || out.Accepted != 3 {
+	if out.SessionID == "" || out.Accepted != 2 {
 		t.Fatalf("unexpected retain output: %+v", out)
 	}
 	call(t, session, "retain", map[string]any{"content": "and freeze on holidays"}, &out)

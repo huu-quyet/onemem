@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "0190f3a2-0001-7c4e-9b21-000000000009",
+  "tenant_id": "00000000-0000-0000-0000-000000000001",
+  "user_id": "0190f3a2-7c4e-7b21-9d3a-5f6e7a8b9c02",
+  "agent_id": "claude-code",
+  "session_id": "0190f3a2-1000-7c4e-9b21-000000000001",
+  "branch_id": "00000000-0000-0000-0000-000000000000",
+  "seq": 8,
+  "ts": "2026-11-03T10:05:00.000Z",
+  "kind": "session_end",
+  "session": {
+    "reason": "prompt_input_exit"
+  },
+  "provenance": {
+    "adapter": "claude-code/hook",
+    "adapter_version": "1.0.0",
+    "host_version": "2.1.257",
+    "host_session_id": "6f1c0d2e-5a4b-4c3d-8e9f-001122334455",
+    "host_event_id": "evt-session-end-1"
+  }
+}

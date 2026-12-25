@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -37,7 +38,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	repeats := fs.Int("repeats", 3, "number of repeated passes; reports mean, stddev and spread")
 	limit := fs.Int("limit", 0, "maximum instances to evaluate (0 = all)")
 	tag := fs.String("tag", "run", "report tag used in the file name (name a baseline explicitly, e.g. -lexical-baseline -tag baseline-p0)")
-	outDir := fs.String("out", "docs/reports", "report output directory")
+	outDir := fs.String("out", "reports", "report output directory")
 	judgeName := fs.String("judge", "none", "answer judge: none or model (model uses the configured LLM (ONEMEM_LLM_*))")
 	lexical := fs.Bool("lexical-baseline", false, "serve /v1/recall through the P0 lexical fact source only (no journal, vectors, fusion or rerank)")
 	keep := fs.Bool("keep", false, "keep per-instance databases after the run")
@@ -208,7 +209,16 @@ func run(args []string, stdout, stderr io.Writer) error {
 	printSummary(stdout, report)
 	fmt.Fprintf(stdout, "report: %s\n", jsonPath)
 	fmt.Fprintf(stdout, "summary: %s\n", mdPath)
-	return CheckDeterminism(report)
+	return errors.Join(checkRegistryGate(report), CheckDeterminism(report))
+}
+
+// checkRegistryGate fails the command when the summary says FAIL for the
+// skill/procedure gate, so a script does not have to read the text.
+func checkRegistryGate(report *Report) error {
+	if hit := report.Metrics.Registry; hit != nil && !hit.Passes() {
+		return fmt.Errorf("skill/procedure hit %.1f%% is under the gate of %.0f%%", hit.Both.Mean*100, hit.Gate*100)
+	}
+	return nil
 }
 
 func defaultDSN() string {

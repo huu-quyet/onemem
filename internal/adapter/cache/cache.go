@@ -1,4 +1,4 @@
-// Package cache implements the P0 cache tiers. Cache content is never truth:
+// Package cache implements the cache tiers. Cache content is never truth:
 // every hit is rebuildable from the journal.
 package cache
 

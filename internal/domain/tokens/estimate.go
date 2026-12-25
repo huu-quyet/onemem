@@ -1,4 +1,4 @@
-// Package tokens holds the P0 token estimator.
+// Package tokens holds the token estimator.
 package tokens
 
 import "unicode/utf8"

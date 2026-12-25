@@ -352,6 +352,22 @@ func TestIPLimiterTrustsForwardedForOnlyFromConfiguredProxies(t *testing.T) {
 	}
 }
 
+func TestAddressesOfOneIPv6NetworkShareABucket(t *testing.T) {
+	for ip, want := range map[string]string{
+		"2001:db8:1:2::1":      "2001:db8:1:2::/64",
+		"2001:db8:1:2:ffff::9": "2001:db8:1:2::/64",
+		"2001:db8:1:3::1":      "2001:db8:1:3::/64",
+		"fe80::1%eth0":         "fe80::/64",
+		"192.0.2.1":            "192.0.2.1",
+		"::ffff:192.0.2.1":     "::ffff:192.0.2.1",
+		"not an address":       "not an address",
+	} {
+		if got := ipBucket(ip); got != want {
+			t.Errorf("ipBucket(%s) = %s, want %s", ip, got, want)
+		}
+	}
+}
+
 func TestClientIPWalksOnlyTrustedHops(t *testing.T) {
 	nets, err := ParseTrustedProxies("10.0.0.0/8, 172.16.0.5")
 	if err != nil {

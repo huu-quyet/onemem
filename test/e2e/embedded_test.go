@@ -92,6 +92,7 @@ func TestEmbedded(t *testing.T) {
 	}
 
 	// Restart: close and reopen the same file.
+	h.traces.Flush(ctx)
 	st.Close()
 	st2, err := postgres.Open(ctx, path)
 	if err != nil {

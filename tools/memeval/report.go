@@ -363,6 +363,9 @@ func judgeNote(judge judgeSummary) string {
 		return fmt.Sprintf("- %s: %s\n", name, v)
 	}
 	out := line("M2 QA accuracy", judge.M2) + line("M5 update/abstention", judge.M5)
+	if judge.OldFree != "" {
+		out += "  - accepted knowledge-update answers free of old values: " + judge.OldFree + "\n"
+	}
 	if judge.AbstentionEmpty != "" {
 		out += "  - judge-free abstention empty-result rate: " + judge.AbstentionEmpty + "\n"
 	}
@@ -388,6 +391,9 @@ func datasetJudge(judge judgeSummary) string {
 	}
 	if len(parts) == 0 {
 		return "n/a"
+	}
+	if judge.OldFree != "" {
+		parts = append(parts, "free of old values "+judge.OldFree)
 	}
 	if judge.AbstentionEmpty != "" {
 		parts = append(parts, "empty result "+judge.AbstentionEmpty)

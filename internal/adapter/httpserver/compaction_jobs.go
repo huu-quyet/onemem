@@ -2,9 +2,12 @@ package httpserver
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/huu-quyet/onemem/internal/domain"
 	"github.com/huu-quyet/onemem/internal/usecase/memory"
@@ -17,6 +20,10 @@ const compactionJobTimeout = 2 * time.Minute
 // compactionJobRetention keeps a finished job pollable for a while so a client
 // that saw 202 can read the result after a short delay.
 const compactionJobRetention = 15 * time.Minute
+
+// maxCompactionJobs bounds the jobs that wait or run, so a caller cannot grow
+// the queue without limit.
+const maxCompactionJobs = 256
 
 // compactionJobStatus is the lifecycle of one background compaction.
 type compactionJobStatus string
@@ -32,7 +39,10 @@ const (
 // compaction is idempotent and the caller can simply request it again.
 type compactionJob struct {
 	ID            string
+	TenantID      string
+	UserID        string
 	SessionID     string
+	Target        int
 	Status        compactionJobStatus
 	Generation    int
 	Tokens        int
@@ -67,12 +77,33 @@ func newCompactionJobs(concurrency int) *compactionJobs {
 }
 
 // Submit starts one background compaction and returns its job id immediately.
-func (q *compactionJobs) Submit(id string, st memory.CompactionStore, scope domain.Scope, sessionID string, target int, summ memory.Summarizer) {
+// The same request while its job still runs gets that job: a client that lost
+// the 202 and retries does not compact twice. ok is false when the queue is full.
+func (q *compactionJobs) Submit(st memory.CompactionStore, scope domain.Scope, sessionID string, target int, summ memory.Summarizer) (id string, ok bool) {
 	q.mu.Lock()
 	q.pruneLocked(time.Now())
+	running := 0
+	for _, job := range q.jobs {
+		if job.Status != compactionRunning {
+			continue
+		}
+		running++
+		if job.ownedBy(scope) && job.SessionID == sessionID && job.Target == target {
+			q.mu.Unlock()
+			return job.ID, true
+		}
+	}
+	if running >= maxCompactionJobs {
+		q.mu.Unlock()
+		return "", false
+	}
+	id = "cmp_" + uuid.NewString()
 	q.jobs[id] = &compactionJob{
 		ID:        id,
+		TenantID:  scope.TenantID,
+		UserID:    scope.UserID,
 		SessionID: sessionID,
+		Target:    target,
 		Status:    compactionRunning,
 		CreatedAt: time.Now(),
 	}
@@ -96,7 +127,7 @@ func (q *compactionJobs) Submit(id string, st memory.CompactionStore, scope doma
 		}
 		if err != nil {
 			job.Status = compactionFailed
-			job.Error = err.Error()
+			job.Error = compactionProblem(err)
 			slog.Warn("background compaction failed", "session", sessionID, "err", err)
 			return
 		}
@@ -108,15 +139,34 @@ func (q *compactionJobs) Submit(id string, st memory.CompactionStore, scope doma
 		job.PromptVersion = res.PromptVersion
 		job.Degraded = res.Degraded
 	}()
+	return id, true
 }
 
-// Get returns a copy of one job, or false when the id is unknown or pruned.
-func (q *compactionJobs) Get(id string) (compactionJob, bool) {
+// compactionProblem is what the caller may read about a failed job. The cause is
+// in the log: a store or provider error can name internals.
+func compactionProblem(err error) string {
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		return "session not found"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "the compaction timed out"
+	default:
+		return "could not compact the session"
+	}
+}
+
+func (j *compactionJob) ownedBy(scope domain.Scope) bool {
+	return j.TenantID == scope.TenantID && j.UserID == scope.UserID
+}
+
+// Get returns a copy of one job, or false when the id is unknown, pruned or
+// another user's.
+func (q *compactionJobs) Get(scope domain.Scope, id string) (compactionJob, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.pruneLocked(time.Now())
 	job, ok := q.jobs[id]
-	if !ok {
+	if !ok || !job.ownedBy(scope) {
 		return compactionJob{}, false
 	}
 	return *job, true

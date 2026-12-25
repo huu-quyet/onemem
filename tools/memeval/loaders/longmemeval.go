@@ -141,14 +141,18 @@ func (c *cappedReader) Read(p []byte) (int, error) {
 
 func (raw longMemEvalInstance) toInstance() Instance {
 	inst := Instance{
-		ID:           raw.QuestionID,
-		Dataset:      "longmemeval",
-		Question:     raw.Question,
-		Answer:       rawAnswer(raw.Answer),
-		Category:     raw.QuestionType,
-		Language:     "en",
-		Haystack:     raw.QuestionID,
-		GoldSessions: append([]string(nil), raw.AnswerSessionIDs...),
+		ID:       raw.QuestionID,
+		Dataset:  "longmemeval",
+		Question: raw.Question,
+		Answer:   rawAnswer(raw.Answer),
+		Category: raw.QuestionType,
+		Language: "en",
+		Haystack: raw.QuestionID,
+		// The benchmark marks an unanswerable question only in its id.
+		Abstain: strings.HasSuffix(raw.QuestionID, "_abs"),
+	}
+	if !inst.Abstain {
+		inst.GoldSessions = append([]string(nil), raw.AnswerSessionIDs...)
 	}
 	// The cleaned release lists some sessions twice in one haystack under the
 	// same id (13 of 500 instances in longmemeval_s_cleaned.json, all

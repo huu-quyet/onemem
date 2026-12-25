@@ -76,7 +76,7 @@ func embedClient(t *testing.T, url string, queryTimeout time.Duration) *modelcli
 func recallOnce(t *testing.T, r *Retriever) (Result, time.Duration) {
 	t.Helper()
 	started := time.Now()
-	res, err := r.Recall(context.Background(), domain.Scope{TenantID: "t", UserID: "u"}, Query{Text: "postgres"}, policy.Default())
+	res, err := r.Recall(context.Background(), domain.Scope{TenantID: "t", UserID: "u"}, Query{Text: "postgres", Facts: true}, policy.Default())
 	if err != nil {
 		t.Fatalf("Recall: %v", err)
 	}

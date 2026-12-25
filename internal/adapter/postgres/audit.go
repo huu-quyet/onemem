@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,6 +22,13 @@ func (s *Store) InsertAudit(ctx context.Context, scope domain.Scope, action, tar
 }
 
 func insertAuditTx(ctx context.Context, tx pgx.Tx, scope domain.Scope, action, targetType, targetID string, detail map[string]any) error {
+	if scope.ServiceID != "" {
+		detail = maps.Clone(detail)
+		if detail == nil {
+			detail = map[string]any{}
+		}
+		detail["service_id"] = scope.ServiceID
+	}
 	return appendAuditTx(ctx, tx, scope.TenantID, "user", scope.UserID, action, targetType, targetID, detail)
 }
 
