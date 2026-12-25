@@ -136,7 +136,8 @@ class OneMem:
         if not self._db_url:
             raise ValueError("db_url is required: pass db_url= or set ONEMEM_DB_URL")
         self._admin_db_url = admin_db_url or (env or {}).get("ONEMEM_ADMIN_DB_URL") or self._db_url
-        self.binary = find_binary(binary)
+        # Absolute, as the other paths: the program may change its directory before a restart.
+        self.binary = os.path.abspath(find_binary(binary))
         self._users = users
         self._embedding = embedding
         self._timeout = startup_timeout
@@ -160,6 +161,8 @@ class OneMem:
             self.policy_path = self._policy_file(policy)
             if self.policy_path:
                 self._env["ONEMEM_POLICY_FILE"] = self.policy_path
+            elif self._env.get("ONEMEM_POLICY_FILE"):
+                self._env["ONEMEM_POLICY_FILE"] = os.path.abspath(self._env["ONEMEM_POLICY_FILE"])
             self._settings = self._digests()
             address = self._join()
             self._route = Route(self._address, address, self._compare)
@@ -333,7 +336,7 @@ class OneMem:
             return str(path)
         if not Path(policy).is_file():
             raise FileNotFoundError(f"policy file not found: {policy}")
-        return str(policy)
+        return os.path.abspath(policy)
 
     def _environment(
         self, extra: Mapping[str, str] | None, inherit_hub_env: bool, settings: Mapping[str, Settings | None]

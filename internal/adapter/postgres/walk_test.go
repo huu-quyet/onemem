@@ -148,3 +148,56 @@ func TestWalkTellsWhatAFactReplacedAndAnswersForATime(t *testing.T) {
 		t.Fatalf("then: %q", got)
 	}
 }
+
+func TestWalkFindsANameAmongManyThatShareItsLetters(t *testing.T) {
+	st, dsn := newTestStore(t)
+	session := newSession(t, st)
+	source := newEvent(session, event.KindNote, "a")
+	linkedFact(t, st, source, "Borealis Migration", "is reviewed by", "Lan")
+	exec(t, testpg.SQL(t, dsn), `
+WITH f AS (INSERT INTO memory_facts (id, tenant_id, user_id, kind, statement, confidence, valid_from)
+           SELECT gen_random_uuid(), $1, $2, 'fact', 'a'||n, .9, now() FROM generate_series(1, 700) n RETURNING id, statement),
+     e AS (INSERT INTO entities (id, tenant_id, user_id, entity_type, name)
+           SELECT gen_random_uuid(), $1, $2, 'thing', statement FROM f RETURNING id, name)
+INSERT INTO fact_entities (tenant_id, fact_id, entity_id, role) SELECT $1, f.id, e.id, 'subject' FROM f JOIN e ON e.name = f.statement`, testTenant, testUser)
+	for _, about := range []string{"Borealis Migration", "who is a reviewer of Borealis Migration?", "what is a1 and who reviews borealis?"} {
+		if got := walk(t, st, testScope, domain.WalkQuery{About: about, Depth: 1, Limit: 50}); len(got) == 0 {
+			t.Errorf("%q finds nothing", about)
+		}
+	}
+	if got := walk(t, st, testScope, domain.WalkQuery{About: "who is a reviewer of Borealis Migration?", Depth: 1, Limit: 50}); !slices.Equal(got, []string{"1 Borealis Migration is reviewed by Lan."}) {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestWalkGoesPastANameWithManyFacts(t *testing.T) {
+	st, _ := newTestStore(t)
+	session := newSession(t, st)
+	note := func() event.Event { return newEvent(session, event.KindNote, "n") }
+	linkedFact(t, st, note(), "Atlas", "is owned by", "Lan")
+	linkedFact(t, st, note(), "Lan", "works in", "Platform team")
+	linkedFact(t, st, note(), "Platform team", "sits in", "Hanoi")
+	for i := range 30 {
+		linkedFact(t, st, note(), "Atlas", fmt.Sprintf("has part %d", i), fmt.Sprintf("Part%d", i))
+	}
+	got := walk(t, st, testScope, domain.WalkQuery{About: "Atlas", Depth: 3, Limit: 20})
+	if len(got) != 20 {
+		t.Errorf("%d facts of 20", len(got))
+	}
+	for _, want := range []string{"1 Atlas is owned by Lan.", "2 Lan works in Platform team.", "3 Platform team sits in Hanoi."} {
+		if !slices.Contains(got, want) {
+			t.Errorf("%q is missing from %q", want, got)
+		}
+	}
+}
+
+func TestWalkStartsOnlyAtNamesThatLeadSomewhere(t *testing.T) {
+	st, dsn := newTestStore(t)
+	session := newSession(t, st)
+	linkedFact(t, st, newEvent(session, event.KindNote, "a"), "Atlas Platform", "runs on", "Kubernetes")
+	ended := linkedFact(t, st, newEvent(session, event.KindNote, "b"), "Lan", "works on", "Atlas")
+	exec(t, testpg.SQL(t, dsn), `UPDATE memory_facts SET valid_to = now() WHERE id = $1`, ended)
+	if got := walk(t, st, testScope, domain.WalkQuery{About: "Atlas", Depth: 1, Limit: 10}); !slices.Equal(got, []string{"1 Atlas Platform runs on Kubernetes."}) {
+		t.Errorf("got %q", got)
+	}
+}

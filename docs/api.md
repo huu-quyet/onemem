@@ -642,8 +642,8 @@ calls no model.
  "request_id": "..."}
 ```
 
-- `about` names people, projects or things. A question works too: the search starts at the names in it. A name counts when all of its words are there. If there is no such name, one shared word is enough.
-- `depth` is how many facts away to look: 1 to 3, 2 by default. `limit` is 20 by default and at most 50. The nearest facts come first.
+- `about` names people, projects or things. A question works too: the search starts at the names in it. A name counts when all of its words are there. If there is no such name, one shared word is enough. At most 500 characters.
+- `depth` is how many facts away to look: 1 to 3, 2 by default. `limit` is 20 by default and at most 50. The nearest facts come first. When there are more than `limit`, facts farther away keep part of the room, so a name with many facts of its own does not hide what they lead to.
 - `step` is the distance, `via` the name that led to the fact, and `replaces` the statement that was true before it.
 - `min_confidence`, `valid_at` and `scope_key` work as in recall. A fact that they hide, or that was replaced or forgotten, does not connect others either.
 - Only facts with a subject and an object connect names. Extraction from conversation stores both. The answer shows links between facts, not between decisions or lessons.

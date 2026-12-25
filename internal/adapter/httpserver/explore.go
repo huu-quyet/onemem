@@ -1,9 +1,11 @@
 package httpserver
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/huu-quyet/onemem/internal/adapter/auth"
 	"github.com/huu-quyet/onemem/internal/domain"
@@ -52,6 +54,9 @@ func (s *Server) handleExplore(w http.ResponseWriter, r *http.Request) {
 	case strings.TrimSpace(req.About) == "":
 		invalid("about is required")
 		return
+	case utf8.RuneCountInString(req.About) > domain.MaxWalkAbout:
+		invalid("about must have at most 500 characters: name the people, projects or things")
+		return
 	case req.Depth < 1 || req.Depth > domain.MaxWalkDepth:
 		invalid("depth must be between 1 and 3")
 		return
@@ -70,6 +75,10 @@ func (s *Server) handleExplore(w http.ResponseWriter, r *http.Request) {
 	facts, err := s.store.WalkFacts(r.Context(), scope, domain.WalkQuery{
 		About: req.About, Depth: req.Depth, Limit: req.Limit, MinConfidence: req.MinConfidence, ValidAt: req.ValidAt,
 	})
+	if errors.Is(err, domain.ErrTooSlow) {
+		writeError(w, r, http.StatusServiceUnavailable, "unavailable", "this took too long: name fewer things")
+		return
+	}
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal", "could not follow the facts")
 		return
