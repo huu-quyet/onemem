@@ -46,6 +46,7 @@ The first release of OneMem.
 - An MCP endpoint at `/mcp`, and `onemem mcp` over standard input and output. Tools: `retain`, `recall`, `note`, `decide`, `forget` and `feedback`.
 - Go client: `NewClient` with `Retain`, `Remember`, `Recall`, `Forget`, `Compact`, `Profile`, `Habits` and `ForUser`.
 - Python client: `OneMemClient` with `AsyncClient`, `BackgroundWriter` that keeps writes through an outage, and a LangChain middleware.
+- The Python class `OneMem` runs the server inside an application: typed settings for the models and the vector index, several users, and one server for all processes on the machine.
 - TypeScript client with no runtime dependencies.
 - Export of one user's memory as JSON, NDJSON or Markdown.
 

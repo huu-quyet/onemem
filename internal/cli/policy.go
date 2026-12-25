@@ -75,18 +75,22 @@ func newPolicyCmd() *cobra.Command {
 	var showTenant, showFile string
 	show := &cobra.Command{
 		Use:   "show",
-		Short: "Print the policy a tenant runs on, or validate a local file",
+		Short: "Print the policy a tenant runs on, validate a local file, or print the built-in default",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if (showTenant == "") == (showFile == "") {
-				return fmt.Errorf("pass exactly one of --tenant or --file")
+			if showTenant != "" && showFile != "" {
+				return fmt.Errorf("pass --tenant or --file, not both")
 			}
-			if showFile != "" {
+			if showTenant == "" { // Load answers an empty path with the default
+				source := "file"
+				if showFile == "" {
+					source = "default"
+				}
 				p, version, err := policy.Load(showFile)
 				if err != nil {
 					return err
 				}
-				return printPolicy(version, "file", p)
+				return printPolicy(version, source, p)
 			}
 			a, err := openPolicyAdmin(cmd.Context(), dbURL)
 			if err != nil {

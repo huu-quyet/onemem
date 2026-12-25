@@ -58,6 +58,10 @@ type Config struct {
 	EncryptionEnabled bool
 	EncryptionKey     string
 
+	// EmbeddedToken makes embedded mode serve the users of one application: a
+	// request needs the token and may name its user.
+	EmbeddedToken string
+
 	CacheDriver string
 	CacheDir    string
 
@@ -89,6 +93,8 @@ type Config struct {
 	AllowInsecure        bool
 	Version              string
 }
+
+const minEmbeddedToken = 32
 
 // Overrides carries flag values; empty fields fall back to env.
 type Overrides struct {
@@ -181,6 +187,7 @@ func Load(ov Overrides) (Config, error) {
 	if ov.DBURL != "" {
 		c.DBURL = ov.DBURL
 	}
+	c.EmbeddedToken = os.Getenv("ONEMEM_EMBEDDED_TOKEN")
 	c.PolicyFile = firstNonEmpty(ov.PolicyFile, os.Getenv("ONEMEM_POLICY_FILE"))
 
 	if c.CacheDir == "" {
@@ -225,6 +232,14 @@ func (c *Config) validate() error {
 	}
 	if c.AuthMode == ModeEmbedded && !isLoopback(host) && !c.AllowInsecure {
 		return fmt.Errorf("embedded mode must bind to loopback, got %q (set ONEMEM_ALLOW_INSECURE_EMBEDDED=1 only for tests)", c.ListenAddr)
+	}
+	if c.EmbeddedToken != "" {
+		if c.AuthMode != ModeEmbedded {
+			return fmt.Errorf("ONEMEM_EMBEDDED_TOKEN is only for embedded mode")
+		}
+		if len(c.EmbeddedToken) < minEmbeddedToken {
+			return fmt.Errorf("ONEMEM_EMBEDDED_TOKEN must have at least %d characters", minEmbeddedToken)
+		}
 	}
 	if c.AuthMode == ModeFederated && (c.JWTIssuer == "" || c.JWKSURL == "") {
 		return fmt.Errorf("federated mode requires ONEMEM_JWT_ISSUER and ONEMEM_JWKS_URL")

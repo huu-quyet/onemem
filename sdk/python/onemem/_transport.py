@@ -28,6 +28,9 @@ class BaseClient:
     _timeout: float
     _user: str | None = None
     _groups: tuple[str, ...] = ()
+    # Set where every request has to name a user, so that forgetting it is an error
+    # and not a memory that everybody shares.
+    _needs_user: bool = False
     # A client made by for_user or with_timeout shares the pool of its parent.
     _owns_pool: bool = True
 
@@ -81,6 +84,8 @@ class BaseClient:
         return clone
 
     def _options(self, call: Call[Any]) -> dict[str, Any]:
+        if self._needs_user and not self._user:
+            raise ValueError("onemem: this client serves several users; call for_user(id) first")
         headers = dict(call.headers or {})
         if self._user:
             headers["X-OneMem-User"] = self._user

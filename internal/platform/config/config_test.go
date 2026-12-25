@@ -128,3 +128,20 @@ func TestLoadKeepsJITTenantPattern(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedTokenIsLongAndOnlyForEmbeddedMode(t *testing.T) {
+	setBaseEnv(t)
+	t.Setenv("ONEMEM_EMBEDDED_TOKEN", "short")
+	if _, err := Load(Overrides{}); err == nil || !strings.Contains(err.Error(), "ONEMEM_EMBEDDED_TOKEN") {
+		t.Fatalf("short token: %v", err)
+	}
+	token := strings.Repeat("x", 32)
+	t.Setenv("ONEMEM_EMBEDDED_TOKEN", token)
+	if cfg, err := Load(Overrides{}); err != nil || cfg.EmbeddedToken != token {
+		t.Fatalf("token = %q, %v", cfg.EmbeddedToken, err)
+	}
+	t.Setenv("ONEMEM_AUTH_MODE", "hub_managed")
+	if _, err := Load(Overrides{}); err == nil {
+		t.Fatal("the token was accepted outside embedded mode")
+	}
+}

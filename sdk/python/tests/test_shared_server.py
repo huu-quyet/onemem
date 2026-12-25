@@ -1,0 +1,185 @@
+"""One server for the processes and the users of an application, with the real binary."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+import httpx
+import pytest
+
+from onemem import APIError, EmbeddingModel, EmbeddedHubError, OneMem, code_of
+
+SDK = Path(__file__).resolve().parents[1]
+RUN = uuid.uuid4().hex[:8]
+
+# Joins or runs the server, says which, and stays until its input ends.
+WORKER = """
+import json, os, sys
+from onemem import OneMem
+memory = OneMem(users=True, data_dir=sys.argv[1], inherit_hub_env=False, db_url=os.environ["WORKER_DSN"])
+print(json.dumps({"runs": memory.running, "url": memory.url}), flush=True)
+for line in sys.stdin:
+    try:
+        memory.for_user("alice").retain(line.strip())
+        print(json.dumps({"runs": memory.running, "ok": True}), flush=True)
+    except Exception as err:
+        print(json.dumps({"runs": memory.running, "ok": False, "error": str(err)}), flush=True)
+memory.close()
+"""
+
+
+@pytest.fixture()
+def options(onemem_binary, tmp_path):
+    return {
+        "db_url": os.environ["ONEMEM_TEST_PG_DSN"],
+        "binary": onemem_binary,
+        "data_dir": tmp_path / "hub",
+        "inherit_hub_env": False,
+    }
+
+
+class Worker:
+    def __init__(self, options):
+        env = {**os.environ, "PYTHONPATH": str(SDK), "WORKER_DSN": options["db_url"], "ONEMEM_BIN": options["binary"]}
+        self.process = subprocess.Popen(
+            [sys.executable, "-c", WORKER, str(options["data_dir"])],
+            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )
+        self.hello = self.read()
+
+    def read(self):
+        return json.loads(self.process.stdout.readline())
+
+    def say(self, text):
+        self.process.stdin.write(text + "\n")
+        self.process.stdin.flush()
+        return self.read()
+
+    def end(self):
+        self.process.stdin.close()
+        self.process.wait(timeout=60)
+
+
+def contents(client, query):
+    return [item.content for item in client.recall(query).items]
+
+
+def test_users_of_one_application_do_not_share_memory(options):
+    alice, bob = f"alice-{RUN}", f"bob-{RUN}"
+    with OneMem(users=True, **options) as memory:
+        memory.for_user(alice).retain("my locker code word is heron")
+        assert any("heron" in text for text in contents(memory.for_user(alice), "locker code word"))
+        assert contents(memory.for_user(bob), "locker code word") == []
+
+        with pytest.raises(ValueError, match="for_user"):
+            memory.client.retain("whose memory is this?")
+        with pytest.raises(ValueError, match="for_user"):
+            memory.client.asyncio().blocking().recall("locker")
+        # Another program on this machine has no token.
+        answer = httpx.post(f"{memory.url}/v1/recall", json={"query": "locker"}, headers={"X-OneMem-User": alice})
+        assert answer.status_code == 401
+
+
+def test_one_user_mode_refuses_for_user(options):
+    with OneMem(**options) as memory:
+        with pytest.raises(ValueError, match="users=True"):
+            memory.for_user("alice")
+        with pytest.raises(APIError) as info:
+            memory.client.for_user("alice").recall("anything")
+        assert code_of(info.value) == "insufficient_scope"
+        assert {"db", "schema"} <= {check["name"] for check in memory.check() if check["status"] == "ok"}
+
+
+def test_processes_share_a_server_and_survive_its_owner(options):
+    first, second = Worker(options), Worker(options)
+    try:
+        assert first.hello["runs"] and not second.hello["runs"]
+        assert second.hello["url"] == first.hello["url"]
+        assert second.say("the owner is alive")["ok"]
+
+        # Killed, not closed: nothing in the process gets to clean up.
+        first.process.kill()
+        first.process.wait(timeout=30)
+        deadline = time.monotonic() + 60
+        while not (state := second.say("the owner is gone"))["ok"]:
+            assert time.monotonic() < deadline, state
+            time.sleep(0.5)
+        assert state["runs"]
+
+        third = Worker(options)
+        assert not third.hello["runs"] and third.hello["url"] == first.hello["url"]
+        third.end()
+    finally:
+        first.process.kill()
+        second.end()
+    with pytest.raises(httpx.HTTPError):
+        httpx.get(first.hello["url"] + "/readyz", timeout=2)
+
+
+def test_a_second_object_in_the_same_process_joins(options):
+    with OneMem(users=True, **options) as one:
+        with OneMem(users=True, **options) as two:
+            assert one.running and not two.running and one.url == two.url
+            two.for_user(f"carol-{RUN}").retain("hello")
+        assert one.running
+
+
+def test_a_server_that_crashed_is_started_again(options):
+    with OneMem(users=True, **options) as memory:
+        crashed = memory._process
+        crashed.kill()
+        crashed.wait(timeout=30)
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                memory.for_user(f"dave-{RUN}").retain("still here")
+                break
+            except APIError:
+                assert time.monotonic() < deadline
+                time.sleep(0.2)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_a_forked_child_neither_stops_nor_keeps_the_server(options):
+    memory = OneMem(users=True, **options)
+    release, hold = os.pipe()
+    child = os.fork()
+    if child == 0:
+        try:
+            memory.close()
+            os.close(hold)
+            os.read(release, 1)
+        finally:
+            os._exit(0)
+    try:
+        time.sleep(1)
+        assert memory.running
+        process = memory._process
+        memory.close()
+        assert process.returncode is not None
+    finally:
+        os.close(hold)
+        os.waitpid(child, 0)
+
+
+def test_a_database_with_other_vectors_is_not_changed(options):
+    # The shared test database keeps the width that its other tests use.
+    with pytest.raises(EmbeddedHubError, match="embed init|dimension"):
+        OneMem(embedding=EmbeddingModel("http://127.0.0.1:9/v1", "other-model", dim=100_000), **options)
+
+
+def test_a_policy_dict_names_only_what_differs(options):
+    policy = {"extract": {"auto_accept": True}, "context": {"block_budget_pct": {"facts": 60}}}
+    with OneMem(policy=policy, **options) as memory:
+        written = json.loads(Path(memory.policy_path).read_text(encoding="utf-8"))
+        assert written["extract"] == {"auto_accept": True}
+        assert written["context"]["block_budget_pct"] == {"facts": 60}
+        assert written["context"]["model_window_tokens"] > 0 and written["retrieval"]["top_k"] > 0
+    with pytest.raises(EmbeddedHubError, match="no_such_field"):
+        OneMem(policy={"no_such_field": 1}, **options)

@@ -368,7 +368,8 @@ onemem vectors reindex    # with the server stopped: the next start builds the i
 
 For Milvus use `--profile milvus` and `http://milvus:19530`. That service has no
 password, so keep it inside the Compose network. Tested versions are Qdrant 1.20.3
-and Milvus 2.6.26.
+and Milvus 2.6.26. Without a reason to prefer Milvus, take Qdrant: the single-process
+Milvus of the Compose file stops and restarts when its disk is slow.
 
 - **Switching on.** The server copies the existing vectors in the background.
   pgvector answers until the copy is complete.

@@ -155,7 +155,7 @@ class _Bound:
             redact=self.redact_rules,
             timeout=self._timeout,  # type: ignore[attr-defined]
         )
-        twin._user, twin._groups = self._user, self._groups
+        twin._user, twin._groups, twin._needs_user = self._user, self._groups, self._needs_user
         return twin
 
 

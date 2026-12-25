@@ -17,8 +17,9 @@ calls, see [api.md](api.md).
 A server runs in exactly one mode, chosen at startup. There is no fallback. If
 the settings for the chosen mode are missing, the server refuses to start.
 
-`embedded` is not a multi-user mode. It has one tenant and one user per process.
-If more than one person uses the server, choose `federated` or `hub_managed`.
+`embedded` is for one person, or for one application on the same machine that has
+users of its own and starts the server itself (section 4.1.1). If several people or
+programs reach the server, choose `federated` or `hub_managed`.
 
 ## 2. Terms
 
@@ -40,7 +41,7 @@ If more than one person uses the server, choose `federated` or `hub_managed`.
 | Tenant comes from | Configuration | The `tenant` claim, mapped to a tenant | The tenant you created |
 | User comes from | Configuration | The `sub` claim, mapped to a user, created on first sign-in | The user you created |
 | Set up with | Configuration only | Configuration, then the first sign-in | `onemem tenant`, `user` and `token` commands |
-| Multiple users | No | Yes | Yes |
+| Multiple users | Only behind one application | Yes | Yes |
 | Single sign-on | No | Yes | No |
 | Works without an identity provider | Yes | No | Yes |
 
@@ -57,6 +58,14 @@ ONEMEM_AUTH_MODE=embedded ONEMEM_DB_URL='postgres://...' onemem serve
 - The identity is the tenant and user named by `ONEMEM_TENANT_SLUG` and `ONEMEM_USER_EXTERNAL_REF`. Both default to `local`.
 - No token is needed. Requests from other hosts or browser origins are refused, so the server cannot be reached through a DNS rebinding trick.
 - A non-loopback listen address stops the server at startup.
+
+#### 4.1.1 One application with its own users
+
+Set `ONEMEM_EMBEDDED_TOKEN` to a random value of at least 32 characters. Every
+request then needs it as `Authorization: Bearer`, and names its user in
+`X-OneMem-User`, with the rules of section 4.3.1. The application is trusted to name
+the right person. The Python class `OneMem(users=True)` starts such a server and makes
+the token. See [sdk.md](sdk.md#python-with-its-own-server).
 
 ### 4.2 Federated
 

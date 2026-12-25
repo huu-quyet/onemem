@@ -3,8 +3,13 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"fmt"
 	"net/http"
+	"strings"
+
+	"github.com/google/uuid"
 
 	"github.com/huu-quyet/onemem/internal/domain"
 	"github.com/huu-quyet/onemem/internal/domain/identity"
@@ -95,6 +100,55 @@ func Embedded(ctx context.Context, dir identity.Directory, tenantSlug, userRef s
 }
 
 type embeddedAuth struct{ principal Principal }
+
+// ServiceDirectory finds the tenant and makes sure of the service principal that
+// an application acts as.
+type ServiceDirectory interface {
+	TenantBySlug(ctx context.Context, slug string) (string, error)
+	EnsureService(ctx context.Context, tenantID, id, ref string) (string, error)
+}
+
+// SeedServiceID is the service principal of an application in the seed tenant.
+const (
+	SeedServiceID  = "0190f3a2-7c4e-7b21-9d3a-5f6e7a8b9c03"
+	embeddedClient = "onemem-application"
+)
+
+// EmbeddedService serves one application on this machine that has users of its own.
+// Every request carries the application's token and names the user it is for.
+func EmbeddedService(ctx context.Context, dir ServiceDirectory, tenantSlug, token string) (Authenticator, error) {
+	tenantID, err := dir.TenantBySlug(ctx, tenantSlug)
+	if err != nil {
+		return nil, fmt.Errorf("resolve tenant %q: %w", tenantSlug, err)
+	}
+	id := SeedServiceID
+	if tenantID != SeedTenantID {
+		id = uuid.Must(uuid.NewV7()).String()
+	}
+	if id, err = dir.EnsureService(ctx, tenantID, id, embeddedClient); err != nil {
+		return nil, fmt.Errorf("service principal %q: %w", embeddedClient, err)
+	}
+	return embeddedServiceAuth{sha256.Sum256([]byte(token)), Principal{
+		TenantID: tenantID,
+		UserID:   id,
+		Mode:     config.ModeEmbedded,
+		Scopes:   []string{"memory.read", "memory.write", "memory.forget", "memory.curate", "memory.share", "memory.delegate"},
+	}}, nil
+}
+
+type embeddedServiceAuth struct {
+	token     [sha256.Size]byte
+	principal Principal
+}
+
+func (a embeddedServiceAuth) Authenticate(_ context.Context, r *http.Request) (Principal, error) {
+	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	given := sha256.Sum256([]byte(raw))
+	if !ok || subtle.ConstantTimeCompare(given[:], a.token[:]) != 1 {
+		return Principal{}, Unauthenticated("a valid token is required")
+	}
+	return a.principal, nil
+}
 
 func (a embeddedAuth) Authenticate(context.Context, *http.Request) (Principal, error) {
 	return a.principal, nil

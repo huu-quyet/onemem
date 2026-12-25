@@ -42,6 +42,7 @@ the code uses when a variable is unset.
 |---|---|---|
 | `ONEMEM_TENANT_SLUG` | `local` | The tenant that the embedded identity uses. |
 | `ONEMEM_USER_EXTERNAL_REF` | `local` | The user that the embedded identity uses. |
+| `ONEMEM_EMBEDDED_TOKEN` | unset | At least 32 characters. The server then belongs to one application with users of its own: every request needs this token as `Authorization: Bearer`, and `X-OneMem-User` names the user. The Python class `OneMem` sets it. |
 | `ONEMEM_ALLOW_INSECURE_EMBEDDED` | unset | Set to `1` to allow a non-loopback address in embedded mode. Use it for tests only. |
 
 In embedded mode the server refuses to start on a non-loopback address.
@@ -300,7 +301,7 @@ The policy is rejected when any of these is true:
 
 `onemem serve` with an invalid `--policy` file refuses to start, and the
 error names the failing field. `onemem policy show --file <path>` checks a file without a
-database.
+database, and `onemem policy show` prints the default policy.
 
 ## 5. What a request may change
 
