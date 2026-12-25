@@ -41,8 +41,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      # The detector slows everything down, so the timing test has its own job.
       - name: go test -race
-        run: go test -race -timeout 30m ./...
+        run: go test -race -skip '^TestPerfRecall$' -timeout 30m ./...
 
   perf:
     name: perf ceilings

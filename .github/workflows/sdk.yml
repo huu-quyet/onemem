@@ -181,7 +181,8 @@ jobs:
           node-version: "20.3"
       - name: the built package loads on the oldest supported Node
         working-directory: sdk/typescript
-        run: node -e "import('./dist/index.js').then(m => new m.OneMem({ baseUrl: 'http://127.0.0.1:1' }))"
+        run: |
+          node -e "import('./dist/index.js').then(m => new m.OneMem({ baseUrl: 'http://127.0.0.1:1' }))"
 
   package:
     name: build distributions
