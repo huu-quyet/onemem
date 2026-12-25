@@ -516,6 +516,35 @@ class CompactionJob:
 
 
 @dataclass(slots=True)
+class LinkedFact:
+    """A fact that ``explore`` reached. ``via`` is the name it was reached through."""
+
+    id: str = ""
+    kind: str = ""
+    content: str = ""
+    subject: str = ""
+    relation: str = ""
+    object: str = ""
+    step: int = 0
+    via: str = ""
+    replaces: str = ""
+    confidence: float = 0.0
+    valid_from: str | None = None
+    event_ids: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "LinkedFact":
+        text = {k: str(raw.get(k) or "") for k in ("id", "kind", "content", "subject", "relation", "object", "via", "replaces")}
+        return cls(
+            **text,
+            step=int(raw.get("step") or 0),
+            confidence=float(raw.get("confidence") or 0),
+            valid_from=raw.get("valid_from"),
+            event_ids=list(raw.get("event_ids") or []),
+        )
+
+
+@dataclass(slots=True)
 class Habit:
     """An entity the user keeps working with; ``count`` is a number of turns."""
 

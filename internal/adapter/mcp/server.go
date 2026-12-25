@@ -33,6 +33,7 @@ import (
 type Backend interface {
 	Remember(ctx context.Context, events []onemem.Event) (onemem.Receipt, error)
 	Recall(ctx context.Context, req onemem.RecallRequest) (onemem.RecallResponse, error)
+	Explore(ctx context.Context, req onemem.ExploreRequest) ([]onemem.LinkedFact, error)
 	Forget(ctx context.Context, req onemem.ForgetRequest) (onemem.ForgetResult, error)
 	Feedback(ctx context.Context, req onemem.FeedbackRequest) error
 }
@@ -103,6 +104,7 @@ func (s *Server) MCP() *mcpsdk.Server {
 	addNoteTool(srv, s)
 	addDecideTool(srv, s)
 	addRecallTool(srv, s)
+	addExploreTool(srv, s)
 	addForgetTool(srv, s)
 	addFeedbackTool(srv, s)
 	return srv

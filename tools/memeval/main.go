@@ -35,6 +35,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return runCompare(args[1:], stdout, stderr)
 		case "qa":
 			return runQA(args[1:], stdout, stderr)
+		case "multihop":
+			return runMultiHop(args[1:], stdout, stderr)
 		}
 	}
 	fs := flag.NewFlagSet("memeval", flag.ContinueOnError)

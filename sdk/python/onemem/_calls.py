@@ -21,6 +21,7 @@ from .types import (
     ForgetResult,
     ForgetSelector,
     Habit,
+    LinkedFact,
     Profile,
     RecallResponse,
     Receipt,
@@ -190,6 +191,27 @@ def profile(agent_id: str | None = None) -> Call[Profile]:
         return Profile.from_dict(body, raw.get("request_id"))
 
     return Call("GET", "/v1/profile", decode, params=_given(agent_id=agent_id) or None)
+
+
+def explore(
+    about: str,
+    *,
+    depth: int | None = None,
+    limit: int | None = None,
+    min_confidence: float | None = None,
+    valid_at: str | None = None,
+    scope_key: str | None = None,
+) -> Call[list[LinkedFact]]:
+    """Follow the connections between facts (POST /v1/explore).
+
+    Starts at the names in ``about`` and looks up to ``depth`` facts away (1 to 3, 2 by
+    default). The nearest facts come first.
+    """
+    values = {
+        "depth": depth, "limit": limit, "min_confidence": min_confidence, "valid_at": valid_at, "scope_key": scope_key,
+    }
+    body = {"about": about, **{k: v for k, v in values.items() if v is not None}}
+    return Call("POST", "/v1/explore", lambda raw: [LinkedFact.from_dict(f) for f in raw.get("facts") or []], json=body)
 
 
 def habits(

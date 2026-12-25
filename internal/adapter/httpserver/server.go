@@ -156,6 +156,7 @@ func (s *Server) Handler() http.Handler {
 	v1.HandleFunc("POST /v1/events", s.requireScope("memory.write", s.handleEvents))
 	v1.HandleFunc("POST /v1/memories", s.requireScope("memory.write", s.handleMemories))
 	v1.HandleFunc("POST /v1/recall", s.requireScope("memory.read", s.handleRecall))
+	v1.HandleFunc("POST /v1/explore", s.requireScope("memory.read", s.handleExplore))
 	v1.HandleFunc("GET /v1/recalls", s.requireScope("memory.read", s.handleListRecalls))
 	v1.HandleFunc("GET /v1/recalls/{id}", s.requireScope("memory.read", s.handleGetRecall))
 	v1.HandleFunc("POST /v1/feedback", s.requireScope("memory.write", s.handleFeedback))

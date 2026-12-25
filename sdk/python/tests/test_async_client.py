@@ -15,6 +15,7 @@ def test_both_clients_send_the_same_requests(hub):
         ("forget", (), {"query": "secret", "dry_run": False}),
         ("compact", ("s-1",), {"mode": "summary"}),
         ("compaction_job", ("cmp_1",), {}),
+        ("explore", ("Atlas",), {"depth": 3, "limit": 5}),
         ("habits", (), {"kind": "tool_usage", "min_count": 2}),
         ("feedback", ("t-1", "wrong"), {"item_ids": ["i-1"]}),
     ]

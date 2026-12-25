@@ -27,6 +27,7 @@ type Store interface {
 	SearchSessions(ctx context.Context, s domain.Scope, q domain.SessionQuery) ([]domain.Session, error)
 	SessionEvents(ctx context.Context, s domain.Scope, q domain.TimelineQuery) ([]event.Event, error)
 	SessionRuns(ctx context.Context, s domain.Scope, q domain.TimelineQuery) ([]domain.RunSummary, error)
+	WalkFacts(ctx context.Context, s domain.Scope, q domain.WalkQuery) ([]domain.LinkedFact, error)
 	Forget(ctx context.Context, s domain.Scope, sel domain.ForgetSelector, dryRun bool) (domain.ForgetResult, error)
 	RecallTraces(ctx context.Context, s domain.Scope, q domain.RecallTraceQuery) ([]domain.RecallTrace, error)
 	RecallTrace(ctx context.Context, s domain.Scope, id string) (domain.RecallTrace, error)
