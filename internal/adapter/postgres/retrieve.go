@@ -81,7 +81,7 @@ func (s *Store) RecallFactsVector(ctx context.Context, scope domain.Scope, q dom
 		query := `
 			WITH filtered AS MATERIALIZED (` + vectorSelect + `
 			)
-			SELECT * FROM filtered ORDER BY score DESC LIMIT $6`
+			SELECT * FROM filtered ORDER BY score DESC, valid_from DESC, statement, id LIMIT $6`
 		if n > exactVectorScanLimit {
 			// Iterative scan widens the HNSW walk until the filter is
 			// satisfied, which keeps a small tenant from being crowded out by
@@ -168,7 +168,7 @@ func rankedEvents(n int) string {
 	SELECT id::text, session_id::text, kind, ts, coalesce(content, ''),
 	       (` + strings.Join(sum, " + ") + `) / (0.7::float8 + 0.3::float8 * len / avg_len) AS rank
 	  FROM hit, stat
-	 ORDER BY rank DESC, ts DESC
+	 ORDER BY rank DESC, ts DESC, content, id
 	 LIMIT $4`
 }
 

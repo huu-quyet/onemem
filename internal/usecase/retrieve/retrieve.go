@@ -49,6 +49,9 @@ type Query struct {
 	// adds the ones still waiting for a person.
 	Decisions bool
 	Proposed  bool
+	// CurrentSession ranks the turns of this session after all others. Empty
+	// treats every session alike.
+	CurrentSession string
 	// Lessons adds what went wrong before and how to avoid it.
 	Lessons bool
 }
@@ -165,7 +168,6 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 		res.Transient = r.Embedder != nil && code != llm.CodeDimMismatch
 	}
 
-	var lists [][]Candidate
 	g, gctx := errgroup.WithContext(ctx)
 
 	var factList, eventList, vectorList, graphList, decisionList, decisionVectorList, lessonList []Candidate
@@ -227,22 +229,20 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 		res.Degraded = append(res.Degraded, DegradedGraph)
 		res.Transient = true
 	}
-	for _, l := range [][]Candidate{factList, eventList, vectorList, graphList, decisionList, decisionVectorList, lessonList} {
-		if len(l) > 0 {
-			lists = append(lists, l)
-		}
+	eventList = currentSessionLast(eventList, q.CurrentSession)
+	stores := [][][]Candidate{
+		{factList, vectorList, graphList}, {eventList}, {decisionList, decisionVectorList}, {lessonList},
 	}
+	var temporal []Candidate
 	// An explicit valid_at already pins the time; otherwise a window the query
 	// names becomes one more ranked list.
 	if q.ValidAt == nil {
 		if window, ok := ParseTimeRange(q.Text, r.now()); ok {
-			if tl := temporalCandidates(window, lists...); len(tl) > 0 {
-				lists = append(lists, tl)
-			}
+			temporal = temporalCandidates(window, slices.Concat(stores...)...)
 		}
 	}
 
-	fused := Fuse(pol.Retrieval.RRFK, lists...)
+	fused := fuseStores(pol.Retrieval.RRFK, stores, temporal)
 	fused = FilterTemporal(fused, q.ValidAt)
 	kinds := q.Kinds
 	if len(kinds) > 0 {
@@ -256,7 +256,7 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 	}
 	fused = FilterKinds(fused, kinds)
 	fused = FilterTags(fused, q.Tags)
-	fused = preferLessons(fused)
+	fused = dropRestated(preferLessons(fused))
 	var picked []Candidate
 	if rp := pol.Retrieval.Rerank; rp == nil || !rp.Enabled {
 		picked = MMR(fused, topK, pol.Retrieval.MMRLambda)
@@ -277,7 +277,7 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 			Content:    c.Content,
 			Score:      c.Fused,
 			Confidence: c.Confidence,
-			ValidFrom:  c.ValidFrom,
+			ValidFrom:  candidateTime(c),
 			ValidTo:    c.ValidTo,
 			Provenance: c.Provenance,
 			SessionID:  c.SessionID,

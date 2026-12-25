@@ -31,6 +31,19 @@ type Candidate struct {
 	Fused float64
 }
 
+// tieBefore orders two candidates of equal score: the newer one first, then by
+// what they say. The id is random, so it comes last: with it, the same memories
+// would be ranked differently in another database.
+func tieBefore(a, b Candidate) bool {
+	if ta, tb := candidateTime(a), candidateTime(b); !ta.Equal(tb) {
+		return ta.After(tb)
+	}
+	if a.Content != b.Content {
+		return a.Content < b.Content
+	}
+	return a.ID < b.ID
+}
+
 // Fuse merges per-source rankings with reciprocal rank fusion:
 // score(d) = sum over sources of 1/(k + rank(d)). A document that several
 // sources agree on outranks one that a single source ranked first, which is the
@@ -80,7 +93,7 @@ func Fuse(k int, lists ...[]Candidate) []Candidate {
 		if out[i].Fused != out[j].Fused {
 			return out[i].Fused > out[j].Fused
 		}
-		return out[i].ID < out[j].ID
+		return tieBefore(out[i], out[j])
 	})
 	return out
 }

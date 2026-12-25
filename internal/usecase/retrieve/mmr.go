@@ -30,6 +30,7 @@ func MMR(cands []Candidate, k int, lambda float64) []Candidate {
 	// which makes the loop O(k·n) similarity calls instead of O(k²·n).
 	penalty := make([]float64, len(cands))
 	sims := newSimilarityCache(cands)
+	rel := relevances(cands)
 	last := -1
 	for len(selected) < k {
 		if last >= 0 {
@@ -47,7 +48,7 @@ func MMR(cands []Candidate, k int, lambda float64) []Candidate {
 			if taken[i] {
 				continue
 			}
-			score := lambda*relevance(cands[i]) - (1-lambda)*penalty[i]
+			score := lambda*rel[i] - (1-lambda)*penalty[i]
 			if score > bestScore {
 				best, bestScore = i, score
 			}
@@ -89,16 +90,23 @@ func (s *similarityCache) set(i int) map[string]bool {
 	return s.tokens[i]
 }
 
-// relevance normalizes the fused RRF score into [0,1] so λ trades it off
-// against a cosine similarity on the same scale.
-func relevance(c Candidate) float64 {
-	if c.Fused <= 0 {
-		return c.Score
+// relevances puts the fused scores on the scale of a cosine similarity: the best
+// candidate is 1. A raw RRF score is at most a few hundredths, so without this
+// the similarity penalty decides almost alone and λ means nothing.
+func relevances(cands []Candidate) []float64 {
+	top := 0.0
+	for _, c := range cands {
+		top = math.Max(top, c.Fused)
 	}
-	// RRF scores live in (0, 1/(k+1)] per source; scale by 2/(k+1)-ish is
-	// unnecessary — any monotone map preserves the argmax, and clamping keeps
-	// the trade-off bounded.
-	return math.Min(1, c.Fused*10)
+	out := make([]float64, len(cands))
+	for i, c := range cands {
+		if top > 0 {
+			out[i] = c.Fused / top
+		} else {
+			out[i] = c.Score
+		}
+	}
+	return out
 }
 
 func cosine(a, b []float32) float64 {

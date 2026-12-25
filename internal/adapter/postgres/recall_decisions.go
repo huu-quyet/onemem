@@ -35,7 +35,7 @@ func (s *Store) RecallDecisions(ctx context.Context, scope domain.Scope, q domai
 	return s.decisionHits(ctx, scope, q, decisionHitColumns+`,
 	       ts_rank(search_tsv, to_tsquery('simple', $6))::float8 AS score`+decisionsInForce+`
 	  AND search_tsv @@ to_tsquery('simple', $6)
-	ORDER BY score DESC, created_at DESC
+	ORDER BY score DESC, created_at DESC, statement, id
 	LIMIT $7`, fts.PGQuery(terms, q.Any))
 }
 
@@ -47,7 +47,7 @@ func (s *Store) RecallDecisionsVector(ctx context.Context, scope domain.Scope, q
 	return s.decisionHits(ctx, scope, q, decisionHitColumns+`,
 	       1 - (embedding <=> $6::vector) AS score`+decisionsInForce+`
 	  AND embedding IS NOT NULL
-	ORDER BY score DESC, created_at DESC
+	ORDER BY score DESC, created_at DESC, statement, id
 	LIMIT $7`, vectorLiteral(vec))
 }
 

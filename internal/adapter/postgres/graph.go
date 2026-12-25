@@ -70,7 +70,7 @@ func (s *Store) RecallFactsGraph(ctx context.Context, scope domain.Scope, q doma
 		     OR ($8::timestamptz IS NOT NULL AND f.valid_from <= $8 AND (f.valid_to IS NULL OR f.valid_to > $8)))
 		   AND f.confidence >= $4
 		   AND (f.scope <> 'project' OR f.scope_key = $5)
-		 ORDER BY best.score DESC, f.confidence DESC, f.valid_from DESC
+		 ORDER BY best.score DESC, f.confidence DESC, f.valid_from DESC, f.statement, f.id
 		 LIMIT $6`,
 			scope.TenantID, scope.UserID, terms, q.MinConfidence, scope.ScopeKey, limit, domain.GraphHopDecay, q.ValidAt)
 		if err != nil {
