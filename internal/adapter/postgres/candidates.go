@@ -97,7 +97,7 @@ SELECT `+candidateColumns+`
   FROM onemem.memory_candidates
  WHERE tenant_id = $1 AND user_id = $2
    AND ($3 = '' OR status = $3)
- ORDER BY created_at DESC
+ ORDER BY created_at DESC, payload->>'statement', id
  LIMIT $4`, scope.TenantID, scope.UserID, status, limit)
 		if err != nil {
 			return err

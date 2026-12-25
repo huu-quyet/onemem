@@ -11,14 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import os
-import shutil
-import subprocess
-import sys
 import uuid
-from pathlib import Path
 
 import pytest
 
+from hub_binary import REPO
 from onemem import (
     EMBEDDED_TENANT_ID,
     EMBEDDED_USER_ID,
@@ -36,33 +33,10 @@ from onemem import (
     turn,
 )
 
-REPO = Path(__file__).resolve().parents[3]
 # The database outlives a test run, so the thread ids must not repeat.
 RUN = uuid.uuid4().hex[:8]
 THREAD_A = f"thread-a-{RUN}"
 THREAD_RETAIN = f"thread-retain-{RUN}"
-
-
-@pytest.fixture(scope="session")
-def onemem_binary(tmp_path_factory) -> str:
-    if not os.environ.get("ONEMEM_TEST_PG_DSN"):
-        if os.environ.get("CI"):
-            pytest.fail("ONEMEM_TEST_PG_DSN is not set in CI")
-        pytest.skip("real-hub tests need ONEMEM_TEST_PG_DSN")
-    configured = os.environ.get("ONEMEM_BIN")
-    if configured:
-        return configured
-    go = shutil.which("go")
-    if not go or not (REPO / "go.mod").is_file():
-        pytest.skip("real-hub tests need Go and the repository checkout (or ONEMEM_BIN)")
-    out = tmp_path_factory.mktemp("bin") / ("onemem.exe" if sys.platform == "win32" else "onemem")
-    env = {**os.environ, "CGO_ENABLED": "0"}
-    build = subprocess.run(
-        [go, "build", "-o", str(out), "./cmd/onemem"], cwd=REPO, env=env, capture_output=True, timeout=600, check=False
-    )
-    if build.returncode != 0:
-        pytest.fail(f"go build ./cmd/onemem failed:\n{build.stderr.decode('utf-8', 'replace')[-3000:]}")
-    return str(out)
 
 
 @pytest.fixture()

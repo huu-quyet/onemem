@@ -277,6 +277,8 @@ type IndexMeta struct {
 	Model   string
 	Dim     int
 	Version int64
+	// Backend names the external index that proposes facts; empty means pgvector.
+	Backend string
 }
 
 // WorkItem identifies one row that still needs an embedding. It carries only

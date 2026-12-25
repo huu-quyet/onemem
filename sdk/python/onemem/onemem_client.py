@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
+from ._sharing import AsyncRouteTransport, Route, RouteTransport
 from .async_client import AsyncClient
 from .client import DEFAULT_TIMEOUT, Client
 from .identity import Identity
@@ -154,9 +155,17 @@ class _Bound:
             adapter_version=self.identity.adapter_version,
             redact=self.redact_rules,
             timeout=self._timeout,  # type: ignore[attr-defined]
+            transport=_route_transport(kind, self._route),  # type: ignore[attr-defined]
         )
-        twin._user, twin._groups = self._user, self._groups
+        twin._route = self._route  # type: ignore[attr-defined]
+        twin._user, twin._groups, twin._needs_user = self._user, self._groups, self._needs_user
         return twin
+
+
+def _route_transport(kind: Any, route: Route | None) -> Any:
+    if route is None:
+        return None
+    return AsyncRouteTransport(route) if issubclass(kind, AsyncClient) else RouteTransport(route)
 
 
 class OneMemClient(_Bound, Client):

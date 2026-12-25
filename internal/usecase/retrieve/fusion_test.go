@@ -133,6 +133,22 @@ func TestFilterTagsNeedsEveryTagCaseInsensitive(t *testing.T) {
 	}
 }
 
+func TestTiesDoNotDependOnTheID(t *testing.T) {
+	day := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	say := func(text string, at time.Time) func(*Candidate) {
+		return func(c *Candidate) { c.Content, c.ValidFrom = text, at }
+	}
+	for _, names := range [][3]string{{"1", "2", "3"}, {"3", "2", "1"}} {
+		got := Fuse(60,
+			[]Candidate{cand(names[0], "x", say("beta", day))},
+			[]Candidate{cand(names[1], "y", say("alpha", day))},
+			[]Candidate{cand(names[2], "z", say("zeta", day.AddDate(0, 0, 1)))})
+		if got[0].Content != "zeta" || got[1].Content != "alpha" || got[2].Content != "beta" {
+			t.Fatalf("ids %v: %s, %s, %s; want the newest, then by text", names, got[0].Content, got[1].Content, got[2].Content)
+		}
+	}
+}
+
 func TestMMRDiversifiesWithVectors(t *testing.T) {
 	in := []Candidate{
 		cand("a", "s", func(c *Candidate) { c.Fused = 0.05; c.Vector = []float32{1, 0} }),
@@ -146,6 +162,19 @@ func TestMMRDiversifiesWithVectors(t *testing.T) {
 	// lambda = 1 is pure relevance.
 	if got := MMR(in, 2, 1); strings.Join(ids(got), ",") != "a,a-dup" {
 		t.Fatalf("lambda 1 = %v", ids(got))
+	}
+}
+
+// Two memories on one topic are alike without being duplicates. The scores are
+// those of a real fusion: ranks 1, 2 and 40 of one list.
+func TestMMRDoesNotTradeAStrongMatchForAnUnrelatedOne(t *testing.T) {
+	in := []Candidate{
+		cand("a", "s", func(c *Candidate) { c.Fused = 1.0 / 61; c.Vector = []float32{1, 0} }),
+		cand("same-topic", "s", func(c *Candidate) { c.Fused = 1.0 / 62; c.Vector = []float32{0.6, 0.8} }),
+		cand("unrelated", "s", func(c *Candidate) { c.Fused = 1.0 / 100; c.Vector = []float32{0.2, -0.98} }),
+	}
+	if got := MMR(in, 2, 0.7); strings.Join(ids(got), ",") != "a,same-topic" {
+		t.Fatalf("mmr = %v, want the second best match", ids(got))
 	}
 }
 

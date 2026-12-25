@@ -17,8 +17,9 @@ calls, see [api.md](api.md).
 A server runs in exactly one mode, chosen at startup. There is no fallback. If
 the settings for the chosen mode are missing, the server refuses to start.
 
-`embedded` is not a multi-user mode. It has one tenant and one user per process.
-If more than one person uses the server, choose `federated` or `hub_managed`.
+`embedded` is for one person, or for one application on the same machine that has
+users of its own and starts the server itself (section 4.1.1). If several people or
+programs reach the server, choose `federated` or `hub_managed`.
 
 ## 2. Terms
 
@@ -40,7 +41,7 @@ If more than one person uses the server, choose `federated` or `hub_managed`.
 | Tenant comes from | Configuration | The `tenant` claim, mapped to a tenant | The tenant you created |
 | User comes from | Configuration | The `sub` claim, mapped to a user, created on first sign-in | The user you created |
 | Set up with | Configuration only | Configuration, then the first sign-in | `onemem tenant`, `user` and `token` commands |
-| Multiple users | No | Yes | Yes |
+| Multiple users | Only behind one application | Yes | Yes |
 | Single sign-on | No | Yes | No |
 | Works without an identity provider | Yes | No | Yes |
 
@@ -57,6 +58,16 @@ ONEMEM_AUTH_MODE=embedded ONEMEM_DB_URL='postgres://...' onemem serve
 - The identity is the tenant and user named by `ONEMEM_TENANT_SLUG` and `ONEMEM_USER_EXTERNAL_REF`. Both default to `local`.
 - No token is needed. Requests from other hosts or browser origins are refused, so the server cannot be reached through a DNS rebinding trick.
 - A non-loopback listen address stops the server at startup.
+
+#### 4.1.1 One application with its own users
+
+Set `ONEMEM_EMBEDDED_TOKEN` to a random value of at least 32 characters. Every
+request then needs it as `Authorization: Bearer`, and names its user in
+`X-OneMem-User`, with the rules of section 4.3.1. A request
+without a user gets `400 invalid_request`, and so does the user of
+`ONEMEM_USER_EXTERNAL_REF`. The token does not carry `memory.share`. The application is trusted to name
+the right person. The Python class `OneMem(users=True)` starts such a server and makes
+the token. See [sdk.md](sdk.md#python-with-its-own-server).
 
 ### 4.2 Federated
 
@@ -104,7 +115,7 @@ onemem token create --tenant acme --user alice --name "laptop" \
 
 - The token is printed once. Give it to the client through a secret store. OneMem stores only a hash and a short prefix.
 - `--ttl` sets the lifetime, for example `90d`, `12h`, or `0` for no expiry. The default is `90d`.
-- Other commands: `onemem token list --tenant acme` lists tokens without their secrets. `onemem token revoke --prefix <prefix>` revokes one. `onemem token rotate` is described in [operations.md](operations.md#75-rotate-signing-keys-and-api-tokens).
+- Other commands: `onemem token list --tenant acme` lists tokens without their secrets. `onemem token revoke --prefix <prefix>` revokes one. `onemem token rotate` is described in [operations.md](operations.md#76-rotate-signing-keys-and-api-tokens).
 - `onemem user disable --tenant acme --external-ref alice` disables a user, and `onemem tenant disable --slug acme` disables a tenant. A disabled user or tenant gets `403` on the next request.
 - `onemem audit verify --tenant acme` walks the tenant's audit hash chain and reports the first broken entry.
 
@@ -210,7 +221,7 @@ A token must carry these claims:
 - The format is `om_` followed by a random secret. The first few characters are a public prefix that identifies the token in lists and in the audit log.
 - Send the token as `Authorization: Bearer om_...`.
 - A token can have an expiry. A revoked token is refused at once.
-- Rotation issues a new token and keeps the old one working for a short overlap. See [operations.md](operations.md#75-rotate-signing-keys-and-api-tokens).
+- Rotation issues a new token and keeps the old one working for a short overlap. See [operations.md](operations.md#76-rotate-signing-keys-and-api-tokens).
 
 ## 6. Errors
 

@@ -125,10 +125,16 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: go build -o "$RUNNER_TEMP/onemem" ./cmd/onemem
+      - name: create a login that cannot bypass row level security
+        run: |
+          ONEMEM_DB_URL="$ONEMEM_TEST_PG_DSN" "$RUNNER_TEMP/onemem" migrate
+          psql "$ONEMEM_TEST_PG_DSN" -c "CREATE ROLE sdk_serve LOGIN NOINHERIT PASSWORD 'test'" \
+            -c "GRANT onemem_app, onemem_readonly TO sdk_serve"
       - name: pytest (stub and real hub)
         working-directory: sdk/python
         env:
           ONEMEM_BIN: ${{ runner.temp }}/onemem
+          ONEMEM_TEST_PG_SERVE_DSN: postgres://sdk_serve:test@localhost:55433/onemem_test?sslmode=disable
         run: python -m pytest -q -rs
 
   typescript-sdk:

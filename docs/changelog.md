@@ -10,7 +10,8 @@ The first release of OneMem.
 ### Storage and memory
 
 - Memory is kept as an append-only journal of events. Facts, summaries and search indexes are built from the journal.
-- PostgreSQL 16 with pgvector is the only storage. Every identity mode uses it. Row level security is forced on every table that holds tenant data.
+- PostgreSQL 16 with pgvector is the only required storage. Every identity mode uses it. Row level security is forced on every table that holds tenant data.
+- Qdrant or Milvus can hold a copy of the fact vectors and answer vector search. PostgreSQL still decides what a caller may see. See [operations.md](operations.md#75-vector-index-in-qdrant-or-milvus).
 - Facts are extracted from conversation in the background. Extracted facts wait for review unless the policy turns on automatic acceptance.
 - Notes, lessons and decisions can be stored, and decisions can be proposed and then accepted. Accepted decisions are returned by recall.
 - Skills and procedures are stored as versions that belong to a user, an agent, a group or the tenant.
@@ -23,6 +24,10 @@ The first release of OneMem.
 - An optional rerank step reorders the top candidates. If it fails, recall keeps its earlier order and reports `rerank_disabled`.
 - Recall understands simple time phrases, such as "last week", and favours the facts from that window.
 - A user's habits, meaning the entities they work with most often, can be recalled and counted.
+- The packed context gives the date of each memory and includes matching turns from earlier sessions, so a model can tell a new value from the one it replaced.
+- A note and the fact written from it are returned once.
+- Extraction reads the date of each turn and stores "tomorrow" as a calendar date. `ONEMEM_TIMEZONE` sets the time zone of those dates.
+- Facts, earlier turns, decisions and lessons are ranked separately and merged with equal weight. The packed context uses the whole recall budget when it needs it.
 - Recall answers can be cached. A cache entry is never shared between users.
 
 ### Identity and access
@@ -41,6 +46,7 @@ The first release of OneMem.
 - An MCP endpoint at `/mcp`, and `onemem mcp` over standard input and output. Tools: `retain`, `recall`, `note`, `decide`, `forget` and `feedback`.
 - Go client: `NewClient` with `Retain`, `Remember`, `Recall`, `Forget`, `Compact`, `Profile`, `Habits` and `ForUser`.
 - Python client: `OneMemClient` with `AsyncClient`, `BackgroundWriter` that keeps writes through an outage, and a LangChain middleware.
+- The Python class `OneMem` runs the server inside an application: typed settings for the models and the vector index, several users, and one server for all processes on the machine.
 - TypeScript client with no runtime dependencies.
 - Export of one user's memory as JSON, NDJSON or Markdown.
 

@@ -8,6 +8,9 @@ package loaders
 type Turn struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	// Speaker is the name a dataset gives to a person; roles alone cannot tell
+	// two people in one conversation apart.
+	Speaker string `json:"speaker,omitempty"`
 }
 
 // Session is a unit of conversational history. Notes carry the distilled
@@ -44,9 +47,11 @@ type Instance struct {
 	ID       string `json:"id"`
 	Dataset  string `json:"dataset"`
 	Question string `json:"question"`
-	Answer   string `json:"answer,omitempty"`
-	Category string `json:"category,omitempty"`
-	Language string `json:"language,omitempty"`
+	// QuestionDate is when the question is asked, for "how long ago" questions.
+	QuestionDate string `json:"question_date,omitempty"`
+	Answer       string `json:"answer,omitempty"`
+	Category     string `json:"category,omitempty"`
+	Language     string `json:"language,omitempty"`
 
 	// Abstain marks questions that are unanswerable from the haystack. They are
 	// scored with the abstention diagnostic instead of Recall@10.

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -44,6 +45,8 @@ type Service struct {
 	Traces *TraceLog
 	// Now is the clock habits are aged against; nil means time.Now in UTC.
 	Now func() time.Time
+	// Location is the time zone of the caller's days; nil means UTC.
+	Location *time.Location
 
 	flights singleflight.Group
 }
@@ -85,6 +88,8 @@ type Item struct {
 	Status string `json:"status,omitempty"`
 	// Sources names the retrieval sources that found the item.
 	Sources []string `json:"sources,omitempty"`
+	// SessionID is the session a journal hit was said in.
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // snapshot is the state every part of one request must agree on.
@@ -100,6 +105,14 @@ type snapshot struct {
 	// embedder is shared by retrieval and registry selection, so a request pays
 	// for at most one query embedding. Nil without an embedding model.
 	embedder llm.Embedder
+	// rewritten keeps the reworded query: a request that ranks twice pays the
+	// model once.
+	rewritten *rewrittenQuery
+}
+
+type rewrittenQuery struct {
+	once       sync.Once
+	text, code string
 }
 
 // Recall answers one request. An error for which IsInvalidRequest holds is the
@@ -174,7 +187,7 @@ func (s *Service) Recall(ctx context.Context, scope domain.Scope, req Request, r
 // snapshot reads the versions the caches depend on. After a failed read recall
 // still answers, from the store alone.
 func (s *Service) snapshot(ctx context.Context, scope domain.Scope, resolved policy.Resolved) snapshot {
-	snap := snapshot{scope: scope, policy: resolved, indexVersion: "0"}
+	snap := snapshot{scope: scope, policy: resolved, indexVersion: "0", rewritten: &rewrittenQuery{}}
 	versions, epochErr := s.Store.CacheVersions(ctx, scope)
 	if epochErr == nil {
 		snap.epochCold, snap.epochHot, snap.journal = versions.Cold, versions.Hot, versions.Journal
@@ -183,7 +196,7 @@ func (s *Service) snapshot(ctx context.Context, scope domain.Scope, resolved pol
 	meta, metaErr := s.Store.IndexMeta(ctx)
 	if metaErr == nil {
 		version = meta.Version
-		snap.indexVersion = strconv.FormatInt(version, 10)
+		snap.indexVersion = strconv.FormatInt(version, 10) + meta.Backend
 	}
 	snap.versioned = epochErr == nil && (metaErr == nil || errors.Is(metaErr, domain.ErrNotFound))
 	if emb := s.Retriever.Embedder; emb != nil {

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // ONEMEM_TIMEZONE must work on a host without a zone database
 
 	"github.com/huu-quyet/onemem/internal/platform/crypto"
 )
@@ -57,11 +58,23 @@ type Config struct {
 	EncryptionEnabled bool
 	EncryptionKey     string
 
+	// EmbeddedToken makes embedded mode serve the users of one application: a
+	// request needs the token and may name its user.
+	EmbeddedToken string
+	// InstanceID tells this run of the server from any other program on the same
+	// port. A request that names another one is refused.
+	InstanceID string
+
 	CacheDriver string
 	CacheDir    string
 
 	MaxBodyBytes   int64
 	ExtractEnabled bool
+	// Timezone is where a day begins: for the dates shown beside memories, for
+	// "tomorrow" in a turn and for "last week" in a query. Nil means UTC.
+	Timezone *time.Location
+
+	Vectors VectorBackend
 
 	RateLimitEnabled   bool
 	RateLimitIPRPS     float64
@@ -83,6 +96,8 @@ type Config struct {
 	AllowInsecure        bool
 	Version              string
 }
+
+const minEmbeddedToken = 32
 
 // Overrides carries flag values; empty fields fall back to env.
 type Overrides struct {
@@ -143,6 +158,14 @@ func Load(ov Overrides) (Config, error) {
 		return Config{}, fmt.Errorf("ONEMEM_REDIS_URL is not supported: there is no Redis cache driver")
 	}
 
+	loc, err := Timezone()
+	if err != nil {
+		return Config{}, err
+	}
+	if c.Vectors, err = LoadVectorBackend(); err != nil {
+		return Config{}, err
+	}
+	c.Timezone = loc
 	if d := os.Getenv("ONEMEM_SHUTDOWN_TIMEOUT"); d != "" {
 		parsed, err := time.ParseDuration(d)
 		if err != nil {
@@ -167,6 +190,8 @@ func Load(ov Overrides) (Config, error) {
 	if ov.DBURL != "" {
 		c.DBURL = ov.DBURL
 	}
+	c.EmbeddedToken = os.Getenv("ONEMEM_EMBEDDED_TOKEN")
+	c.InstanceID = os.Getenv("ONEMEM_INSTANCE_ID")
 	c.PolicyFile = firstNonEmpty(ov.PolicyFile, os.Getenv("ONEMEM_POLICY_FILE"))
 
 	if c.CacheDir == "" {
@@ -177,6 +202,19 @@ func Load(ov Overrides) (Config, error) {
 		return Config{}, err
 	}
 	return c, nil
+}
+
+// Timezone reads ONEMEM_TIMEZONE; unset means the zone of the host.
+func Timezone() (*time.Location, error) {
+	name := os.Getenv("ONEMEM_TIMEZONE")
+	if name == "" {
+		return time.Local, nil
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, fmt.Errorf("ONEMEM_TIMEZONE: %q is not a time zone name such as Asia/Ho_Chi_Minh or UTC", name)
+	}
+	return loc, nil
 }
 
 // validate enforces fail-closed startup rules.
@@ -198,6 +236,14 @@ func (c *Config) validate() error {
 	}
 	if c.AuthMode == ModeEmbedded && !isLoopback(host) && !c.AllowInsecure {
 		return fmt.Errorf("embedded mode must bind to loopback, got %q (set ONEMEM_ALLOW_INSECURE_EMBEDDED=1 only for tests)", c.ListenAddr)
+	}
+	if c.EmbeddedToken != "" {
+		if c.AuthMode != ModeEmbedded {
+			return fmt.Errorf("ONEMEM_EMBEDDED_TOKEN is only for embedded mode")
+		}
+		if len(c.EmbeddedToken) < minEmbeddedToken {
+			return fmt.Errorf("ONEMEM_EMBEDDED_TOKEN must have at least %d characters", minEmbeddedToken)
+		}
 	}
 	if c.AuthMode == ModeFederated && (c.JWTIssuer == "" || c.JWKSURL == "") {
 		return fmt.Errorf("federated mode requires ONEMEM_JWT_ISSUER and ONEMEM_JWKS_URL")

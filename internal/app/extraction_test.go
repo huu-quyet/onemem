@@ -56,7 +56,7 @@ func TestExtractionFollowsTheTenantPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 		policies := policy.NewResolver(policy.Default(), "fallback", st, 0)
-		worker := consolidate.New(st, nil, consolidate.Config{Settings: extractSettings(policies, nil, nil)})
+		worker := consolidate.New(st, nil, consolidate.Config{Settings: extractSettings(policies, nil, nil, nil)})
 		stats, err := worker.Extract(ctx, scope, domain.Job{Trigger: "manual", SessionID: turn.SessionID})
 		if err != nil {
 			t.Fatal(err)

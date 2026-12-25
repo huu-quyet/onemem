@@ -51,7 +51,7 @@ func New(cfg config.Config, st Store, pol policy.Policy, pv string, a auth.Authe
 		policies:    policy.NewResolver(pol, pv, nil, 0),
 		fallback:    policy.Resolved{Policy: pol, Version: pv},
 		auth:        a,
-		recall:      &recall.Service{Store: st, Retriever: retrieve.Retriever{Store: st}},
+		recall:      &recall.Service{Store: st, Retriever: retrieve.Retriever{Store: st}, Location: cfg.Timezone},
 		ipLimiter:   newRateLimiter(time.Now),
 		userLimiter: newRateLimiter(time.Now),
 		compactions: newCompactionJobs(4),
@@ -200,7 +200,7 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	traced := tracing.Middleware(func(r *http.Request) string { return requestIDFrom(r.Context()) })
-	return s.recoverer(s.requestID(s.logRequests(traced(s.guardHost(mux)))))
+	return s.recoverer(s.requestID(s.logRequests(traced(s.guardHost(s.guardInstance(mux))))))
 }
 
 // Drain waits for the background work a 2xx/202 response already accepted: the

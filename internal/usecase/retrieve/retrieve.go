@@ -2,6 +2,7 @@ package retrieve
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -49,6 +50,9 @@ type Query struct {
 	// adds the ones still waiting for a person.
 	Decisions bool
 	Proposed  bool
+	// CurrentSession ranks the turns of this session after all others. Empty
+	// treats every session alike.
+	CurrentSession string
 	// Lessons adds what went wrong before and how to avoid it.
 	Lessons bool
 }
@@ -59,6 +63,10 @@ func (q Query) Journal() bool { return q.Facts && q.MinConfidence <= 0 }
 
 // DegradedGraph means the graph source failed and the others answered alone.
 const DegradedGraph = "graph_unavailable"
+
+// DegradedVector means the external vector index failed. Facts were found by their
+// words and links alone. Decisions keep their vectors in PostgreSQL.
+const DegradedVector = "vector_unavailable"
 
 // SourceJournal names the source of raw turns. Their kind is `event`, which is
 // also a kind of fact, so only the source tells them apart.
@@ -165,11 +173,10 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 		res.Transient = r.Embedder != nil && code != llm.CodeDimMismatch
 	}
 
-	var lists [][]Candidate
 	g, gctx := errgroup.WithContext(ctx)
 
 	var factList, eventList, vectorList, graphList, decisionList, decisionVectorList, lessonList []Candidate
-	var graphErr error
+	var graphErr, vectorErr error
 	if q.Decisions {
 		g.Go(func() error {
 			var err error
@@ -216,6 +223,9 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 		g.Go(func() error {
 			var err error
 			vectorList, err = r.vectorCandidates(gctx, scope, sq, vec)
+			if errors.Is(err, domain.ErrVectorIndex) && gctx.Err() == nil {
+				vectorErr, err = err, nil
+			}
 			return err
 		})
 	}
@@ -227,22 +237,25 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 		res.Degraded = append(res.Degraded, DegradedGraph)
 		res.Transient = true
 	}
-	for _, l := range [][]Candidate{factList, eventList, vectorList, graphList, decisionList, decisionVectorList, lessonList} {
-		if len(l) > 0 {
-			lists = append(lists, l)
-		}
+	if vectorErr != nil {
+		slog.Warn("vector recall failed", "err", vectorErr)
+		res.Degraded = append(res.Degraded, DegradedVector)
+		res.Transient = true
 	}
+	eventList = currentSessionLast(eventList, q.CurrentSession)
+	stores := [][][]Candidate{
+		{factList, vectorList, graphList}, {eventList}, {decisionList, decisionVectorList}, {lessonList},
+	}
+	var temporal []Candidate
 	// An explicit valid_at already pins the time; otherwise a window the query
 	// names becomes one more ranked list.
 	if q.ValidAt == nil {
 		if window, ok := ParseTimeRange(q.Text, r.now()); ok {
-			if tl := temporalCandidates(window, lists...); len(tl) > 0 {
-				lists = append(lists, tl)
-			}
+			temporal = temporalCandidates(window, slices.Concat(stores...)...)
 		}
 	}
 
-	fused := Fuse(pol.Retrieval.RRFK, lists...)
+	fused := fuseStores(pol.Retrieval.RRFK, stores, temporal)
 	fused = FilterTemporal(fused, q.ValidAt)
 	kinds := q.Kinds
 	if len(kinds) > 0 {
@@ -256,7 +269,7 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 	}
 	fused = FilterKinds(fused, kinds)
 	fused = FilterTags(fused, q.Tags)
-	fused = preferLessons(fused)
+	fused = dropRestated(preferLessons(fused))
 	var picked []Candidate
 	if rp := pol.Retrieval.Rerank; rp == nil || !rp.Enabled {
 		picked = MMR(fused, topK, pol.Retrieval.MMRLambda)
@@ -277,7 +290,7 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 			Content:    c.Content,
 			Score:      c.Fused,
 			Confidence: c.Confidence,
-			ValidFrom:  c.ValidFrom,
+			ValidFrom:  candidateTime(c),
 			ValidTo:    c.ValidTo,
 			Provenance: c.Provenance,
 			SessionID:  c.SessionID,

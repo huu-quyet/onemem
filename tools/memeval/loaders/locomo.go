@@ -120,7 +120,7 @@ func (sample locomoSample) sessions() []Session {
 			if strings.TrimSpace(turn.Text) == "" {
 				continue
 			}
-			sess.Turns = append(sess.Turns, Turn{Role: normalizeRole(turn.Speaker), Content: turn.Text})
+			sess.Turns = append(sess.Turns, Turn{Role: normalizeRole(turn.Speaker), Content: turn.Text, Speaker: turn.Speaker})
 		}
 		if len(sess.Turns) > 0 {
 			found = append(found, numbered{number: number, sess: sess})

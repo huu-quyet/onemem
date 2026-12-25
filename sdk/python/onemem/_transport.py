@@ -28,6 +28,11 @@ class BaseClient:
     _timeout: float
     _user: str | None = None
     _groups: tuple[str, ...] = ()
+    # Set where every request has to name a user, so that forgetting it is an error
+    # and not a memory that everybody shares.
+    _needs_user: bool = False
+    # Finds the server that the program runs itself; None for a fixed address.
+    _route: Any = None
     # A client made by for_user or with_timeout shares the pool of its parent.
     _owns_pool: bool = True
 
@@ -57,6 +62,9 @@ class BaseClient:
         They give access to the skills and procedures of those groups. Take them
         from your own records as well.
         """
+        if isinstance(external_ref, bool) or not isinstance(external_ref, (str, int)):
+            # str(None) would give everybody without an id the same memory.
+            raise ValueError("onemem: external_ref must be a string or a number")
         ref = str(external_ref)
         if not _is_ref(ref):
             raise ValueError("onemem: external_ref must be 1 to 200 printable ASCII characters without spaces")
@@ -81,6 +89,8 @@ class BaseClient:
         return clone
 
     def _options(self, call: Call[Any]) -> dict[str, Any]:
+        if self._needs_user and not self._user:
+            raise ValueError("onemem: this client serves several users; call for_user(id) first")
         headers = dict(call.headers or {})
         if self._user:
             headers["X-OneMem-User"] = self._user

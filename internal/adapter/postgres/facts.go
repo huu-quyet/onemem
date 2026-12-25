@@ -70,7 +70,7 @@ func (s *Store) RecallFacts(ctx context.Context, scope domain.Scope, q domain.Qu
 			  AND statement_tsv @@ to_tsquery('simple', $3)
 			  AND confidence >= $4
 			  AND (cardinality($5::text[]) = 0 OR kind = ANY($5::text[]))
-			ORDER BY rank DESC, confidence DESC, id
+			ORDER BY rank DESC, confidence DESC, valid_from DESC, statement, id
 			LIMIT $6`,
 			scope.TenantID, scope.UserID, tsQuery, q.MinConfidence, kinds, limit, q.ValidAt, scope.ScopeKey)
 		if err != nil {

@@ -42,6 +42,8 @@ the code uses when a variable is unset.
 |---|---|---|
 | `ONEMEM_TENANT_SLUG` | `local` | The tenant that the embedded identity uses. |
 | `ONEMEM_USER_EXTERNAL_REF` | `local` | The user that the embedded identity uses. |
+| `ONEMEM_EMBEDDED_TOKEN` | unset | At least 32 characters. The server then belongs to one application with users of its own: every request needs this token as `Authorization: Bearer`, and `X-OneMem-User` names the user. The Python class `OneMem` sets it. |
+| `ONEMEM_INSTANCE_ID` | unset | A name for this run of the server. Every answer carries it in `X-OneMem-Instance`, and a request that names another one there gets `421 wrong_instance`. The Python class `OneMem` sets it, so that a client does not believe the answers of another program on the same port. A program that takes the port in the moment after a crash can still receive one request; its token is worthless once the server runs again. |
 | `ONEMEM_ALLOW_INSECURE_EMBEDDED` | unset | Set to `1` to allow a non-loopback address in embedded mode. Use it for tests only. |
 
 In embedded mode the server refuses to start on a non-loopback address.
@@ -91,6 +93,7 @@ for serving. The deployment steps are in [operations.md](operations.md#3-deploy)
 | `ONEMEM_TRUSTED_PROXIES` | empty (trust none) | Comma-separated proxy CIDRs. Their `X-Forwarded-For` header is used for the per-IP limit only, never for identity. |
 | `ONEMEM_CACHE_DRIVER` | `auto` | `auto`, `bbolt`, `lru` or `none`. `redis` is refused at startup. |
 | `ONEMEM_CACHE_DIR` | `~/.cache/onemem` | Directory of the disk cache. Only one server can lock it, so a second server on the same machine needs its own directory. |
+| `ONEMEM_TIMEZONE` | the zone of the host | Zone name such as `Asia/Ho_Chi_Minh`. It decides where a day begins: for the dates beside memories, for "tomorrow" in a stored turn and for "last week" in a query. A container usually runs in UTC, so set it there. |
 | `ONEMEM_RECALL_TRACE_RETENTION` | `720h` (30 days) | How long recall traces and their feedback are kept. `0` keeps none. |
 
 Rate limits and caches are per process. Two server processes do not share them.
@@ -124,7 +127,22 @@ endpoint is switched on by its base URL. The full list of suffixes, defaults
 and the local server setup is in [local-dev-models.md](local-dev-models.md).
 Keys never belong in the policy file.
 
-### 2.9 Settings that stop the server
+### 2.9 Vector index
+
+PostgreSQL holds every vector and answers vector search through pgvector. These
+settings add a copy of the fact vectors in Qdrant or Milvus that does the search
+instead. [operations.md](operations.md#75-vector-index-in-qdrant-or-milvus)
+says when that is worth it and how to run it.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ONEMEM_VECTOR_BACKEND` | `pgvector` | `pgvector`, `qdrant` or `milvus`. |
+| `ONEMEM_VECTOR_URL` | none | HTTP address of the index, for example `http://127.0.0.1:6333` for Qdrant or `http://127.0.0.1:19530` for Milvus. Required unless the backend is `pgvector`. |
+| `ONEMEM_VECTOR_API_KEY` | unset | Key of Qdrant. For Milvus, an API key or `user:password`. |
+| `ONEMEM_VECTOR_COLLECTION_PREFIX` | `onemem` | Start of the collection name. The rest names the database, so several servers can share one index. A server on a snapshot or physical copy of another's PostgreSQL needs its own prefix. |
+| `ONEMEM_VECTOR_TIMEOUT` | `1s` | Longest wait for one search, up to `30s`. After it, recall answers without vector search over facts. |
+
+### 2.10 Settings that stop the server
 
 Some older names are rejected on purpose, so that a setting does not silently do nothing.
 The server refuses to start when it sees one of these:
@@ -134,7 +152,7 @@ The server refuses to start when it sees one of these:
 - Any `ONEMEM_MODEL_*` variable. Use the `ONEMEM_LLM_*`, `ONEMEM_EMBEDDING_*` and `ONEMEM_RERANK_*` families.
 - A malformed value in a model variable, such as an invalid number or boolean.
 
-### 2.10 Variables for clients and the Python SDK
+### 2.11 Variables for clients and the Python SDK
 
 These are read by the `onemem mcp` command and by the Python SDK, not by the server.
 
@@ -224,7 +242,7 @@ policy changes the version and the caches that depend on it.
 | `context` | `max_input_tokens` | Cap on what OneMem packs. Must not exceed the window minus `reserved_output_tokens`. |
 | `context` | `recall_budget_tokens` | Default budget for `POST /v1/recall`. A request may ask for less. |
 | `context` | `history_keep_tokens` | Amount of recent history kept in a packed context. |
-| `context` | `block_budget_pct` | Share of the budget for skills, procedures, profile, summary and facts. History gets the rest. |
+| `context` | `block_budget_pct` | Share of the budget for skills, procedures, profile, summary and facts. History gets the rest. Without a history, as in `/v1/recall`, facts may use the rest. |
 | `compaction` | `mode` | `host` (the client summarizes), `hub` (the server summarizes on request, never during a write) or `off`. |
 | `compaction` | `trigger_tokens` | A hint for clients. No client is forced to compact. |
 | `compaction` | `target_tokens`, `keep_recent_tokens` | Size of a summary and the history kept after compaction. |
@@ -284,7 +302,7 @@ The policy is rejected when any of these is true:
 
 `onemem serve` with an invalid `--policy` file refuses to start, and the
 error names the failing field. `onemem policy show --file <path>` checks a file without a
-database.
+database, and `onemem policy show` prints the default policy.
 
 ## 5. What a request may change
 

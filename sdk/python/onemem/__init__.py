@@ -7,9 +7,9 @@
         hub.remember([session_start("thread-1"), turn("thread-1", "user", "deploy on Friday")])
         print(hub.recall("deploy", include_context=True).context.rendered)
 
-    # An embedded hub run from the onemem binary:
-    with OneMem() as hub:
-        hub.client.remember([...])
+    # A server run by your program, from the onemem binary:
+    with OneMem(db_url="postgresql://...", users=True) as memory:
+        memory.for_user("alice").retain("I prefer short answers.")
 
 ``Client`` is the raw wire client and ``AsyncClient`` its asyncio twin; ``OneMemClient``
 stamps identity and provenance. ``onemem.langchain`` plugs memory into a LangChain agent.
@@ -18,11 +18,12 @@ stamps identity and provenance. ``onemem.langchain`` plugs memory into a LangCha
 from .async_client import AsyncClient
 from .background import BackgroundWriter
 from .client import DEFAULT_TIMEOUT, Client
-from .embedded import EMBEDDED_TENANT_ID, EMBEDDED_USER_ID, EmbeddedHubError, OneMem, find_binary
+from .embedded import EMBEDDED_SERVICE_ID, EMBEDDED_TENANT_ID, EMBEDDED_USER_ID, EmbeddedHubError, OneMem, find_binary
 from .identity import Identity
 from .ids import deterministic_id, is_uuid, session_uuid, uuid7
 from .onemem_client import AsyncOneMemClient, OneMemClient
 from .redact import redact, redact_event
+from .settings import ChatModel, EmbeddingModel, Milvus, PgVector, Qdrant, RerankModel, Settings
 from .errors import APIError, code_of, is_not_found
 from .events import (
     compaction_post,
@@ -69,14 +70,22 @@ __all__ = [
     "AsyncClient",
     "AsyncOneMemClient",
     "BackgroundWriter",
+    "ChatModel",
     "Client",
+    "EMBEDDED_SERVICE_ID",
     "EMBEDDED_TENANT_ID",
     "EMBEDDED_USER_ID",
     "EmbeddedHubError",
+    "EmbeddingModel",
     "EventProvenance",
     "Identity",
+    "Milvus",
     "OneMem",
     "OneMemClient",
+    "PgVector",
+    "Qdrant",
+    "RerankModel",
+    "Settings",
     "deterministic_id",
     "find_binary",
     "is_uuid",

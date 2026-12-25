@@ -64,6 +64,7 @@ func NewRoot() *cobra.Command {
 		newExportCmd(),
 		newMCPCmd(),
 		newEmbedCmd(),
+		newVectorsCmd(),
 		newExtractCmd(),
 		newModelsCmd(),
 		newCandidatesCmd(),

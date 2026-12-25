@@ -141,13 +141,14 @@ func (c *cappedReader) Read(p []byte) (int, error) {
 
 func (raw longMemEvalInstance) toInstance() Instance {
 	inst := Instance{
-		ID:       raw.QuestionID,
-		Dataset:  "longmemeval",
-		Question: raw.Question,
-		Answer:   rawAnswer(raw.Answer),
-		Category: raw.QuestionType,
-		Language: "en",
-		Haystack: raw.QuestionID,
+		ID:           raw.QuestionID,
+		Dataset:      "longmemeval",
+		Question:     raw.Question,
+		QuestionDate: longMemEvalDate(raw.QuestionDate),
+		Answer:       rawAnswer(raw.Answer),
+		Category:     raw.QuestionType,
+		Language:     "en",
+		Haystack:     raw.QuestionID,
 		// The benchmark marks an unanswerable question only in its id.
 		Abstain: strings.HasSuffix(raw.QuestionID, "_abs"),
 	}

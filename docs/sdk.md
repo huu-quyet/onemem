@@ -80,22 +80,44 @@ client.close()
 - `profile()` returns the stored profile. A new user has none, and the call raises `APIError`. Check it with `onemem.is_not_found(err)`.
 - `BackgroundWriter` stores turns from a thread without blocking it. `retain` returns at once. A write is retried for up to 600 seconds during an outage, and a retry uses the same message ids, so the server stores nothing twice. A write that is still failing after that is dropped and counted.
 
-### Python with a local server
+### Python with its own server
 
-`OneMem` runs a server for you, in embedded mode, on a free loopback port. It
-needs a PostgreSQL 16 database with pgvector, and the `onemem` binary on your path
-or set with `binary=` or `ONEMEM_BIN`.
+`OneMem` runs the server for you, inside your deployment. Your program gives it a
+PostgreSQL 16 database with pgvector and the models, and needs no separate OneMem
+installation. It needs the `onemem` binary, on the path or named by `binary=` or
+`ONEMEM_BIN`.
 
 ```python
-from onemem import OneMem
+from onemem import ChatModel, EmbeddingModel, OneMem, Qdrant
 
-with OneMem(db_url="postgres://...", policy="./onemem.json") as hub:
-    hub.client.retain("I prefer short answers.")
+memory = OneMem(
+    db_url="postgres://onemem_serve:...@db/onemem",
+    admin_db_url="postgres://onemem_admin:...@db/onemem",
+    users=True,
+    data_dir="/var/lib/my-app/onemem",
+    vectors=Qdrant("http://qdrant:6333", api_key="..."),  # optional; pgvector without it
+    llm=ChatModel("https://models.example.com/v1", "qwen3", api_key="..."),
+    embedding=EmbeddingModel("https://models.example.com/v1", "bge-m3", api_key="...", dim=1024),
+    policy={"extract": {"auto_accept": True, "min_confidence": 0.7}},
+)
+
+alice = memory.for_user("alice")
+alice.retain("I prefer short answers.", session_id="chat-1")
+print(alice.recall("how should I answer?", include_context=True).context.rendered)
+
+memory.close()
 ```
 
-- `db_url` falls back to `ONEMEM_DB_URL`. `OneMem` runs `onemem migrate` and then `onemem serve`.
-- `close()` stops the server and keeps the database.
-- The server writes its log into the data directory you give, or a temporary one.
+- **PostgreSQL is always needed.** It holds the conversations, the permissions and what can be rebuilt. A vector database alone cannot replace it. Qdrant or Milvus only adds a copy of the vectors. See [operations.md](operations.md#75-vector-index-in-qdrant-or-milvus).
+- **Two logins.** `admin_db_url` owns the schema and only prepares the database. The server uses `db_url`, which should be a login that cannot bypass row level security. [operations.md](operations.md#3-deploy) shows how to create both. Without `admin_db_url`, one login does both, which is fine for development; `check()` then warns about it.
+- **Users.** With `users=True` every call needs `for_user(id)`, and a call without it raises. The server accepts only the token that `OneMem` made for it, and refuses a request that names no user. The id `local` is refused, because it names the user of the mode without `users`. Nobody can write memory that the whole tenant shares. Without `users`, all memory belongs to one local user and `memory.client` is the client.
+- **Several processes.** Give every process the same `data_dir` and the same settings. One of them runs the server and the others use it. When that process ends or is killed, another one starts the server again, usually within a few seconds, and the clients of every process follow it to its new port. Calls fail with `hub_unreachable` until then. A server that stops answering is replaced after about half a minute. A process that uses another database, tenant or encryption setting raises instead of joining, and its calls fail if such a process starts the server later. Another policy, model or other setting is logged as a warning. The processes must be on one machine. For several machines, [run a server](operations.md) and use `OneMemClient`.
+- **Forking servers.** Create `OneMem` in each worker, after the fork. In Celery that is the `worker_process_init` signal.
+- **Facts wait for a person by default.** `auto_accept` lets extracted facts into recall without a review. A policy dict needs only the fields that differ from the default. See [configuration.md](configuration.md#4-memory-policy-file).
+- **Models.** `ChatModel`, `EmbeddingModel` and `RerankModel` cover the settings of [local-dev-models.md](local-dev-models.md). `OneMem` prepares a new database for the embedding model. It raises when the database holds vectors of another one.
+- **Other settings** come from `env=` or from the `ONEMEM_*` variables of your process. An object replaces the variables of its kind. Any object with an `env()` method can take the place of the classes above.
+- **`check()`** returns what `onemem doctor` finds about the database, the models and the vector index.
+- **`close()`** stops the server and keeps the database. The log is `onemem-serve.log` in the data directory. `server-users.json` there holds the token, so keep the directory private. On Windows set its permissions yourself.
 
 ### Install from the checkout
 
@@ -103,6 +125,9 @@ with OneMem(db_url="postgres://...", policy="./onemem.json") as hub:
 pip install -e sdk/python            # Python 3.10 or newer
 pip install -e "sdk/python[langchain]"  # with the LangChain middleware
 ```
+
+The extras `pgvector`, `qdrant` and `milvus` install nothing, because the server talks
+to the index itself. Use them to state in your requirements which index you run.
 
 ## TypeScript
 

@@ -65,7 +65,7 @@ class Client(BaseClient):
         from .async_client import AsyncClient
 
         client = AsyncClient(self.base_url, self._token, timeout=self._timeout)
-        client._user, client._groups = self._user, self._groups
+        client._user, client._groups, client._needs_user = self._user, self._groups, self._needs_user
         return client
 
     remember = _operation(_calls.remember)
