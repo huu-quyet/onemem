@@ -15,9 +15,11 @@ The binary is ``binary=``, else ``$ONEMEM_BIN``, else ``onemem`` on ``PATH``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -82,8 +84,10 @@ class OneMem:
             a dict with only the fields that differ from the default. By default a fact
             waits until a person accepts it; ``{"extract": {"auto_accept": True}}`` lets it
             into recall at once.
-        db_url: DSN of the PostgreSQL login that owns the schema; ``$ONEMEM_DB_URL``
+        db_url: DSN of the PostgreSQL login that the server uses; ``$ONEMEM_DB_URL``
             when omitted. The database is kept on :meth:`close`.
+        admin_db_url: DSN of the login that owns the schema, used only to prepare the
+            database. Without it ``db_url`` does both and must own the schema.
         users: The application serves several people. Every call then needs
             ``for_user(id)``, and the memory of one person never reaches another.
             Without it all memory belongs to one local user.
@@ -91,7 +95,8 @@ class OneMem:
             replaces the ``ONEMEM_*`` variables of its kind.
         data_dir: Where the cache, the log and the address of the server live.
             Processes with the same directory share one server and must pass the same
-            settings, because the one that starts it decides. When omitted, a temporary
+            settings, because the one that starts it decides. Another database raises;
+            another policy or model is logged as a warning. When omitted, a temporary
             directory that is removed on :meth:`close`, and a server that is not shared.
         binary: The onemem binary.
         env: Extra environment for the server. ``ONEMEM_AUTH_MODE`` and the paths
@@ -110,6 +115,7 @@ class OneMem:
         policy: str | os.PathLike[str] | Mapping[str, Any] | None = None,
         *,
         db_url: str | None = None,
+        admin_db_url: str | None = None,
         users: bool = False,
         vectors: Settings | None = None,
         llm: Settings | None = None,
@@ -125,6 +131,7 @@ class OneMem:
         self._db_url = db_url or (env or {}).get("ONEMEM_DB_URL") or os.environ.get("ONEMEM_DB_URL", "")
         if not self._db_url:
             raise ValueError("db_url is required: pass db_url= or set ONEMEM_DB_URL")
+        self._admin_db_url = admin_db_url or self._db_url
         self.binary = find_binary(binary)
         self._users = users
         self._embedding = embedding
@@ -149,6 +156,7 @@ class OneMem:
             self.policy_path = self._policy_file(policy)
             if self.policy_path:
                 self._env["ONEMEM_POLICY_FILE"] = self.policy_path
+            self._settings = self._digests()
             address = self._join()
             self.url = address.url
             self.client = OneMemClient(
@@ -246,6 +254,7 @@ class OneMem:
                 return self._take_over(deadline)
             address = self._address.read()
             if address and _ready(address.url)[0]:
+                self._compare(address.settings)
                 return address
             if time.monotonic() > deadline:
                 raise EmbeddedHubError(
@@ -260,7 +269,7 @@ class OneMem:
         token = known.token if known else secrets.token_urlsafe(32) if self._users else ""
         self._command("migrate")
         self._set_model()
-        address = self._start(known.port if known else 0, token, deadline)
+        address = self._start(known.port if known else 0, token, deadline)._replace(settings=self._settings)
         if address != known:
             self._address.write(address)
         return address
@@ -293,9 +302,9 @@ class OneMem:
         if isinstance(policy, Mapping):
             shown = self._command("policy", "show")
             default = json.loads("\n".join(line for line in shown.splitlines() if not line.startswith("#")))
-            path = self.data_dir / "onemem.json"
             text = json.dumps(_overlay(default, policy))
-            # A process that joins must not empty the file while the server reads it.
+            # Named by its content, so that a process with another policy leaves it alone.
+            path = self.data_dir / f"policy-{_digest(text)}.json"
             if not path.is_file() or path.read_text(encoding="utf-8") != text:
                 path.write_text(text, encoding="utf-8")
             return str(path)
@@ -336,9 +345,35 @@ class OneMem:
         env["ONEMEM_DB_URL"] = self._db_url
         return env
 
+    def _digests(self) -> dict[str, str]:
+        """What must agree between the processes, without passwords and keys."""
+        database = re.sub(r"(?<=://)([^:@/]*):[^@]*@", r"\1@", self._db_url)
+        database = re.sub(r"\bpassword\s*=\s*('[^']*'|[^\s&]*)", "", database)
+        found = {"db_url": _digest(database)}
+        for name, prefix in _GROUPS.items():
+            found[name] = _digest(
+                json.dumps(sorted((k, v) for k, v in self._env.items() if k.startswith(prefix) and not k.endswith("_KEY")))
+            )
+        found["policy"] = _digest(Path(self.policy_path).read_text(encoding="utf-8") if self.policy_path else "")
+        return found
+
+    def _compare(self, running: Mapping[str, str]) -> None:
+        differ = [name for name, digest in self._settings.items() if running.get(name) != digest]
+        if "db_url" in differ:
+            raise EmbeddedHubError(f"the server of {self.data_dir} uses another db_url; give this one its own data_dir")
+        if differ:
+            log.warning(
+                "onemem: the server of %s runs with another %s; it keeps that until the process that runs it ends",
+                self.data_dir, " and ".join(differ),
+            )
+
     def _run(self, *args: str) -> subprocess.CompletedProcess[bytes]:
+        # Everything run here prepares or inspects the database; the server never gets this login.
+        env = {**self._env, "ONEMEM_ADMIN_DB_URL": self._admin_db_url}
+        if args[0] != "doctor":
+            env["ONEMEM_DB_URL"] = self._admin_db_url
         return subprocess.run(
-            [self.binary, *args], env=self._env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False
+            [self.binary, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False
         )
 
     def _command(self, *args: str) -> str:
@@ -412,6 +447,19 @@ class OneMem:
                 return _tail(f.read())
         except OSError:
             return ""
+
+
+# The variables that decide what the server answers, by the argument that sets them.
+_GROUPS = {
+    "vectors": "ONEMEM_VECTOR_",
+    "llm": "ONEMEM_LLM_",
+    "embedding": "ONEMEM_EMBEDDING_",
+    "rerank": "ONEMEM_RERANK_",
+}
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def _overlay(base: Mapping[str, Any], changes: Mapping[str, Any]) -> dict[str, Any]:

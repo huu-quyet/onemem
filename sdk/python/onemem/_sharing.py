@@ -89,6 +89,8 @@ class ProcessLock:
 class Address(NamedTuple):
     url: str
     token: str
+    # What the server runs with, as digests by group, to compare with the caller's.
+    settings: dict[str, str] = {}
 
     @property
     def port(self) -> int:
@@ -96,7 +98,10 @@ class Address(NamedTuple):
 
 
 class AddressFile:
-    """The address and token of the server, readable by this user only."""
+    """The address and token of the server.
+
+    Readable by this user only, except on Windows, where the directory decides.
+    """
 
     def __init__(self, path: Path) -> None:
         self._path = path
@@ -104,7 +109,7 @@ class AddressFile:
     def read(self) -> Address | None:
         try:
             value: Any = json.loads(self._path.read_text(encoding="utf-8"))
-            return Address(str(value["url"]), str(value["token"]))
+            return Address(str(value["url"]), str(value["token"]), dict(value["settings"]))
         except (OSError, ValueError, KeyError, TypeError):
             return None
 

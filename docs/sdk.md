@@ -91,7 +91,8 @@ installation. It needs the `onemem` binary, on the path or named by `binary=` or
 from onemem import ChatModel, EmbeddingModel, OneMem, Qdrant
 
 memory = OneMem(
-    db_url="postgres://owner:...@db/onemem",
+    db_url="postgres://onemem_serve:...@db/onemem",
+    admin_db_url="postgres://onemem_admin:...@db/onemem",
     users=True,
     data_dir="/var/lib/my-app/onemem",
     vectors=Qdrant("http://qdrant:6333", api_key="..."),  # optional; pgvector without it
@@ -108,14 +109,15 @@ memory.close()
 ```
 
 - **PostgreSQL is always needed.** It holds the conversations, the permissions and what can be rebuilt. A vector database alone cannot replace it. Qdrant or Milvus only adds a copy of the vectors. See [operations.md](operations.md#75-vector-index-in-qdrant-or-milvus).
+- **Two logins.** `admin_db_url` owns the schema and only prepares the database. The server uses `db_url`, a login that cannot bypass row level security. [operations.md](operations.md#3-deploy) shows how to create both. Without `admin_db_url`, one login does both, which is fine for development; `check()` then warns about it.
 - **Users.** With `users=True` every call needs `for_user(id)`, and a call without it raises. The server accepts only the token that `OneMem` made for it. Without `users`, all memory belongs to one local user and `memory.client` is the client.
-- **Several processes.** Give every process the same `data_dir` and the same settings. One of them runs the server and the others use it. When that process ends or is killed, another one starts the server again at the same address, usually within a few seconds. Calls fail with `hub_unreachable` until then. The processes must be on one machine. For several machines, [run a server](operations.md) and use `OneMemClient`.
+- **Several processes.** Give every process the same `data_dir` and the same settings. One of them runs the server and the others use it. When that process ends or is killed, another one starts the server again at the same address, usually within a few seconds. Calls fail with `hub_unreachable` until then. Another `db_url` in the same directory raises, and another policy or model is logged as a warning. The processes must be on one machine. For several machines, [run a server](operations.md) and use `OneMemClient`.
 - **Forking servers.** Create `OneMem` in each worker, after the fork. In Celery that is the `worker_process_init` signal.
 - **Facts wait for a person by default.** `auto_accept` lets extracted facts into recall without a review. A policy dict needs only the fields that differ from the default. See [configuration.md](configuration.md#4-memory-policy-file).
 - **Models.** `ChatModel`, `EmbeddingModel` and `RerankModel` cover the settings of [local-dev-models.md](local-dev-models.md). `OneMem` prepares a new database for the embedding model. It raises when the database holds vectors of another one.
 - **Other settings** come from `env=` or from the `ONEMEM_*` variables of your process. An object replaces the variables of its kind. Any object with an `env()` method can take the place of the classes above.
 - **`check()`** returns what `onemem doctor` finds about the database, the models and the vector index.
-- **`close()`** stops the server and keeps the database. The log is `onemem-serve.log` in the data directory. `server-users.json` there holds the token, so keep the directory private.
+- **`close()`** stops the server and keeps the database. The log is `onemem-serve.log` in the data directory. `server-users.json` there holds the token, so keep the directory private. On Windows set its permissions yourself.
 
 ### Install from the checkout
 

@@ -183,3 +183,28 @@ def test_a_policy_dict_names_only_what_differs(options):
         assert written["context"]["model_window_tokens"] > 0 and written["retrieval"]["top_k"] > 0
     with pytest.raises(EmbeddedHubError, match="no_such_field"):
         OneMem(policy={"no_such_field": 1}, **options)
+
+
+def test_a_process_with_other_settings_does_not_join_silently(options, caplog):
+    with OneMem(users=True, **options) as one:
+        with OneMem(users=True, policy={"retrieval": {"top_k": 3}}, **options) as two:
+            assert two.url == one.url
+        assert "another policy" in caplog.text
+        other = options["db_url"].replace("/onemem_test", "/another_database")
+        with pytest.raises(EmbeddedHubError, match="another db_url"):
+            OneMem(users=True, **{**options, "db_url": other})
+        # A rotated password is the same database.
+        renewed = options["db_url"].replace("postgres:test@", "postgres:renewed@")
+        caplog.clear()
+        with OneMem(users=True, **{**options, "db_url": renewed}):
+            assert "another" not in caplog.text
+
+
+def test_the_server_can_use_a_login_that_does_not_own_the_schema(options):
+    login = os.environ.get("ONEMEM_TEST_PG_SERVE_DSN")
+    if not login:
+        pytest.skip("ONEMEM_TEST_PG_SERVE_DSN is not set")
+    with OneMem(users=True, admin_db_url=options["db_url"], **{**options, "db_url": login}) as memory:
+        memory.for_user(f"erin-{RUN}").retain("a login without rights")
+        role = next(check for check in memory.check() if check["name"] == "login-role")
+        assert role["status"] == "ok", role
