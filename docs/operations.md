@@ -146,6 +146,20 @@ Use `embedded` for a single user and `federated` or `hub_managed` for several
 users or single sign-on. Each machine needs its own database. Do not point two
 servers at one database.
 
+### 3.6 The web interface
+
+Releases and the Docker image serve a web interface at `/ui/`. It shows sessions by time,
+the turns and runs of a session, their events, what was recalled, and the facts, decisions,
+lessons and candidates written from them. It only reads. Your own build has it after
+`make build-ui`, which needs Node 22.12 or later and pnpm.
+
+- An embedded server without a token shows the memory of its one user straight away.
+- Every other server asks for a token and shows what that token may read. For an application's token, name the user as well. The server keeps the token in memory and gives the browser a cookie that lasts 12 hours. A restart signs everybody out.
+- A person sees their own memory. There is no view of somebody else's.
+- Behind a proxy, serve it over HTTPS and pass on the original `Host` and `X-Forwarded-Proto`. The interface refuses requests whose `Origin` is another host.
+- With several server processes, send a browser to the same one each time.
+- `ONEMEM_UI=false` turns it off.
+
 ## 4. Migrate
 
 ```bash

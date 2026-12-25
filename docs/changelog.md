@@ -25,11 +25,16 @@ The first release of OneMem.
 - Recall understands simple time phrases, such as "last week", and favours the facts from that window.
 - A user's habits, meaning the entities they work with most often, can be recalled and counted.
 - `POST /v1/explore`, the MCP tool `explore` and the SDK method follow the names that facts share, up to three facts away.
+- `GET /v1/memories` pages through stored facts, decisions, lessons and candidates, and `GET /v1/overview` counts them.
 - The packed context gives the date of each memory and includes matching turns from earlier sessions, so a model can tell a new value from the one it replaced.
 - A note and the fact written from it are returned once.
 - Extraction reads the date of each turn and stores "tomorrow" as a calendar date. `ONEMEM_TIMEZONE` sets the time zone of those dates.
 - Facts, earlier turns, decisions and lessons are ranked separately and merged with equal weight. The packed context uses the whole recall budget when it needs it.
 - Recall answers can be cached. A cache entry is never shared between users.
+
+### Web interface
+
+- `/ui/` shows sessions, turns, events, what was recalled and what was remembered. It can only read, and shows a person their own memory. Releases and the Docker image include it; `ONEMEM_UI=false` turns it off.
 
 ### Identity and access
 

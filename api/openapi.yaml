@@ -149,6 +149,47 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActingUser"
       - $ref: "#/components/parameters/ActingGroups"
+    get:
+      operationId: listMemories
+      tags: [memory]
+      summary: List what is stored
+      description: |
+        Pages through the caller's facts, decisions, lessons or candidates, newest
+        first. It does not rank: use recall to find what matters for a question.
+        Requires the `memory.read` scope.
+      parameters:
+        - {name: kind, in: query, schema: {type: string, enum: [fact, decision, lesson, candidate], default: fact}}
+        - {name: status, in: query, schema: {type: string, enum: [current, past, proposed, accepted, rejected, superseded, pending, merged]}, description: "current or past for facts; the stored status for decisions and candidates."}
+        - {name: q, in: query, schema: {type: string}, description: "Text that the statement contains."}
+        - {name: ids, in: query, schema: {type: string}, description: "At most 200 ids separated by commas."}
+        - {name: session_id, in: query, schema: {type: string, format: uuid}, description: "What was written from the events of this session."}
+        - {name: turn_id, in: query, schema: {type: string}, description: "What was written from this turn of session_id."}
+        - {name: cursor, in: query, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      responses:
+        "200":
+          description: One page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [memories, request_id]
+                properties:
+                  memories:
+                    type: array
+                    items: {$ref: "#/components/schemas/StoredMemory"}
+                  next_cursor: {type: string, description: "Present when the page is full."}
+                  request_id: {type: string}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
     post:
       operationId: retainMemories
       tags: [memory]
@@ -1270,6 +1311,41 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /v1/overview:
+    parameters:
+      - $ref: "#/components/parameters/ActingUser"
+      - $ref: "#/components/parameters/ActingGroups"
+    get:
+      operationId: getOverview
+      tags: [memory]
+      summary: Count what is stored
+      description: Counts the caller's memory and lists the agents that wrote it. Requires the `memory.read` scope.
+      responses:
+        "200":
+          description: The counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [facts, pending_candidates, decisions, lessons, recalls, agents, request_id]
+                properties:
+                  facts: {type: integer, description: "Facts in force."}
+                  pending_candidates: {type: integer, description: "Facts that wait for a person."}
+                  decisions: {type: integer, description: "Accepted decisions."}
+                  lessons: {type: integer}
+                  recalls: {type: integer, description: "Recalls whose trace is kept."}
+                  agents:
+                    type: array
+                    items: {$ref: "#/components/schemas/AgentActivity"}
+                  request_id: {type: string}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /v1/explore:
     parameters:
       - $ref: "#/components/parameters/ActingUser"
@@ -1990,6 +2066,38 @@ components:
         id: {type: string, maxLength: 200}
         name: {type: string, maxLength: 200, description: "Defaults to the id."}
         alias: {type: string, maxLength: 200, description: "How the user called it this time."}
+    StoredMemory:
+      type: object
+      required: [id, kind, status, content, confidence, created_at]
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [fact, decision, lesson, candidate]}
+        status: {type: string}
+        content: {type: string}
+        subject: {type: string}
+        relation: {type: string}
+        object: {type: string}
+        topic: {type: string}
+        rationale: {type: string}
+        mistake: {type: string}
+        guard: {type: string}
+        replaces: {type: string, description: "The statement that was true before this one."}
+        scope_key: {type: string}
+        confidence: {type: number}
+        event_ids:
+          type: array
+          items: {type: string}
+        created_at: {type: string, format: date-time}
+        valid_from: {type: string, format: date-time}
+        valid_to: {type: string, format: date-time}
+    AgentActivity:
+      type: object
+      required: [agent_id, sessions, events, last_active]
+      properties:
+        agent_id: {type: string}
+        sessions: {type: integer}
+        events: {type: integer}
+        last_active: {type: string, format: date-time}
     ExploreRequest:
       type: object
       additionalProperties: false

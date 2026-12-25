@@ -16,6 +16,7 @@ export ONEMEM_TEST_PG_DSN='postgres://postgres:test@localhost:55433/onemem_test?
 - Everything: `make ci` (gofmt, vet, build, test, schema check)
 - After changing the event envelope: edit `api/event-v1.schema.json`, then run `make sync-schema`. The copy under `internal/` is generated.
 - After changing `api/openapi.yaml`: run `make sync-schema`. It also writes `sdk/typescript/src/schema.ts`.
+- Web interface (`web/`, React): `make build-ui` builds the server with it, `pnpm test` in `web/` runs the browser tests. Stored memory is shown as text only, and the interface only reads.
 - Retrieval quality: `go run ./tools/memeval -h`. Run it before and after a change to ranking, extraction or assembly.
 
 `TestPerfRecall` in `test/e2e` measures wall-clock time. If it fails, rerun it alone and compare with the previous commit on the same machine before blaming the change. Leave its limits as they are.
