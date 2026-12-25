@@ -104,7 +104,7 @@ onemem token create --tenant acme --user alice --name "laptop" \
 
 - The token is printed once. Give it to the client through a secret store. OneMem stores only a hash and a short prefix.
 - `--ttl` sets the lifetime, for example `90d`, `12h`, or `0` for no expiry. The default is `90d`.
-- Other commands: `onemem token list --tenant acme` lists tokens without their secrets. `onemem token revoke --prefix <prefix>` revokes one. `onemem token rotate` is described in [operations.md](operations.md#75-rotate-signing-keys-and-api-tokens).
+- Other commands: `onemem token list --tenant acme` lists tokens without their secrets. `onemem token revoke --prefix <prefix>` revokes one. `onemem token rotate` is described in [operations.md](operations.md#76-rotate-signing-keys-and-api-tokens).
 - `onemem user disable --tenant acme --external-ref alice` disables a user, and `onemem tenant disable --slug acme` disables a tenant. A disabled user or tenant gets `403` on the next request.
 - `onemem audit verify --tenant acme` walks the tenant's audit hash chain and reports the first broken entry.
 
@@ -210,7 +210,7 @@ A token must carry these claims:
 - The format is `om_` followed by a random secret. The first few characters are a public prefix that identifies the token in lists and in the audit log.
 - Send the token as `Authorization: Bearer om_...`.
 - A token can have an expiry. A revoked token is refused at once.
-- Rotation issues a new token and keeps the old one working for a short overlap. See [operations.md](operations.md#75-rotate-signing-keys-and-api-tokens).
+- Rotation issues a new token and keeps the old one working for a short overlap. See [operations.md](operations.md#76-rotate-signing-keys-and-api-tokens).
 
 ## 6. Errors
 

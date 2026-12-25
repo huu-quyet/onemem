@@ -34,6 +34,8 @@ type Metrics struct {
 	eventsIngested *prometheus.CounterVec
 	cacheHits      *prometheus.CounterVec
 	extractBacklog prometheus.Gauge
+	vectorBacklog  prometheus.Gauge
+	vectorAge      prometheus.Gauge
 	modelDuration  *prometheus.HistogramVec
 	modelErrors    *prometheus.CounterVec
 	modelTokens    *prometheus.CounterVec
@@ -62,6 +64,14 @@ func New() *Metrics {
 			Name: "onemem_extract_backlog",
 			Help: "Extraction candidates and jobs waiting to be processed.",
 		}),
+		vectorBacklog: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "onemem_vector_index_backlog",
+			Help: "Facts whose copy in the external vector index may be stale.",
+		}),
+		vectorAge: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "onemem_vector_index_oldest_seconds",
+			Help: "How long the oldest of them has waited.",
+		}),
 		modelDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "onemem_model_request_duration_seconds",
 			Help:    "Latency of a model call, by capability.",
@@ -84,7 +94,7 @@ func New() *Metrics {
 			Help: "Recall traces lost to a full queue or a failed write.",
 		}),
 	}
-	m.reg.MustRegister(m.recallDuration, m.eventsIngested, m.cacheHits, m.extractBacklog,
+	m.reg.MustRegister(m.recallDuration, m.eventsIngested, m.cacheHits, m.extractBacklog, m.vectorBacklog, m.vectorAge,
 		m.modelDuration, m.modelErrors, m.modelTokens, m.modelFallbacks, m.tracesDropped)
 	return m
 }
@@ -143,6 +153,15 @@ func (m *Metrics) SetExtractBacklog(n int) {
 		return
 	}
 	m.extractBacklog.Set(float64(n))
+}
+
+// SetVectorBacklog sets how far the external vector index is behind.
+func (m *Metrics) SetVectorBacklog(waiting int64, oldest time.Duration) {
+	if m == nil {
+		return
+	}
+	m.vectorBacklog.Set(float64(waiting))
+	m.vectorAge.Set(oldest.Seconds())
 }
 
 // HeuristicFallback counts a model-backed step that fell back to its heuristic.

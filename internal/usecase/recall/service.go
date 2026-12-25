@@ -196,7 +196,7 @@ func (s *Service) snapshot(ctx context.Context, scope domain.Scope, resolved pol
 	meta, metaErr := s.Store.IndexMeta(ctx)
 	if metaErr == nil {
 		version = meta.Version
-		snap.indexVersion = strconv.FormatInt(version, 10)
+		snap.indexVersion = strconv.FormatInt(version, 10) + meta.Backend
 	}
 	snap.versioned = epochErr == nil && (metaErr == nil || errors.Is(metaErr, domain.ErrNotFound))
 	if emb := s.Retriever.Embedder; emb != nil {

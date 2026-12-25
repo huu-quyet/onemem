@@ -10,7 +10,8 @@ The first release of OneMem.
 ### Storage and memory
 
 - Memory is kept as an append-only journal of events. Facts, summaries and search indexes are built from the journal.
-- PostgreSQL 16 with pgvector is the only storage. Every identity mode uses it. Row level security is forced on every table that holds tenant data.
+- PostgreSQL 16 with pgvector is the only required storage. Every identity mode uses it. Row level security is forced on every table that holds tenant data.
+- Qdrant or Milvus can hold a copy of the fact vectors and answer vector search. PostgreSQL still decides what a caller may see. See [operations.md](operations.md#75-vector-index-in-qdrant-or-milvus).
 - Facts are extracted from conversation in the background. Extracted facts wait for review unless the policy turns on automatic acceptance.
 - Notes, lessons and decisions can be stored, and decisions can be proposed and then accepted. Accepted decisions are returned by recall.
 - Skills and procedures are stored as versions that belong to a user, an agent, a group or the tenant.

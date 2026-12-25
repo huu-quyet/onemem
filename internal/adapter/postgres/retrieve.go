@@ -53,30 +53,40 @@ const vectorSelect = `
 	  AND (scope <> 'project' OR scope_key = $8)
 	  AND confidence >= $4
 	  AND (cardinality($5::text[]) = 0 OR kind = ANY($5::text[]))
-	  AND embedding IS NOT NULL`
+	  AND embedding IS NOT NULL
+	  AND ($9::uuid[] IS NULL OR id = ANY($9::uuid[]))`
 
 // RecallFactsVector ranks live facts by cosine similarity. Small tenants get an
 // exact pre-filtered sort; large ones use the global HNSW index with iterative
-// scan so the tenant filter is applied while the index is walked.
+// scan so the tenant filter is applied while the index is walked. A complete
+// external copy, when there is one, proposes the facts instead.
 func (s *Store) RecallFactsVector(ctx context.Context, scope domain.Scope, q domain.Query, vec []float32) ([]domain.FactHit, error) {
 	if len(vec) == 0 {
 		return nil, nil
 	}
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 8
+	if q.Limit <= 0 {
+		q.Limit = 8
 	}
-	if limit > 100 {
-		limit = 100
+	q.Limit = min(q.Limit, 100)
+	if x := s.external.Load(); x != nil {
+		return s.externalFacts(ctx, x, scope, q, vec)
 	}
+	return s.factsByVector(ctx, scope, q, vec, nil)
+}
+
+// factsByVector scores the live facts, or only the ones named in among.
+func (s *Store) factsByVector(ctx context.Context, scope domain.Scope, q domain.Query, vec []float32, among []string) ([]domain.FactHit, error) {
 	kinds := recallKinds(q.Kinds)
 	lit := vectorLiteral(vec)
 
 	var out []domain.FactHit
 	err := s.withTenant(ctx, scope, func(tx pgx.Tx) error {
-		n, err := liveVectors(ctx, tx, scope, kinds, scope.ScopeKey)
-		if err != nil {
-			return err
+		n := len(among)
+		if among == nil {
+			var err error
+			if n, err = liveVectors(ctx, tx, scope, kinds, scope.ScopeKey); err != nil {
+				return err
+			}
 		}
 		query := `
 			WITH filtered AS MATERIALIZED (` + vectorSelect + `
@@ -96,7 +106,7 @@ func (s *Store) RecallFactsVector(ctx context.Context, scope domain.Scope, q dom
 			LIMIT $6`
 		}
 		rows, err := tx.Query(ctx, query,
-			scope.TenantID, scope.UserID, lit, q.MinConfidence, kinds, limit, q.ValidAt, scope.ScopeKey)
+			scope.TenantID, scope.UserID, lit, q.MinConfidence, kinds, q.Limit, q.ValidAt, scope.ScopeKey, among)
 		if err != nil {
 			return err
 		}

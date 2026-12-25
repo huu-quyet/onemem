@@ -129,6 +129,9 @@ func Serve(ctx context.Context, opt Options) error {
 		s.http.WithRecallTraces(traces)
 		background(ctx, "recall trace writer", traces.Run)
 	}
+	if err := s.startVectorIndex(ctx, instance); err != nil {
+		return err
+	}
 	if err := s.wireModels(ctx); err != nil {
 		return err
 	}

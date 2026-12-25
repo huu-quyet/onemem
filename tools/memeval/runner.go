@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,6 +23,7 @@ import (
 	"github.com/huu-quyet/onemem/internal/adapter/httpserver"
 	"github.com/huu-quyet/onemem/internal/adapter/postgres"
 	"github.com/huu-quyet/onemem/internal/adapter/postgres/migrate"
+	"github.com/huu-quyet/onemem/internal/app"
 	"github.com/huu-quyet/onemem/internal/domain/event"
 	"github.com/huu-quyet/onemem/internal/domain/identity"
 	"github.com/huu-quyet/onemem/internal/domain/policy"
@@ -29,6 +31,7 @@ import (
 	"github.com/huu-quyet/onemem/internal/platform/config"
 	"github.com/huu-quyet/onemem/internal/usecase/embedding"
 	"github.com/huu-quyet/onemem/internal/usecase/recall"
+	"github.com/huu-quyet/onemem/internal/usecase/vectorsync"
 	"github.com/huu-quyet/onemem/tools/memeval/loaders"
 	"github.com/jackc/pgx/v5"
 )
@@ -215,7 +218,26 @@ func (r *runner) embedGroup(ctx context.Context, h *hub) (embedding.Result, erro
 	}
 	facts.Embedded += registry.Embedded
 	facts.Failed += registry.Failed
-	return facts, nil
+	return facts, copyVectors(ctx, h, r.opt.Models.Embedder.Dim())
+}
+
+// copyVectors sends the fact vectors to the index that ONEMEM_VECTOR_BACKEND names,
+// so that the recalls after it go through that index.
+func copyVectors(ctx context.Context, h *hub, dim int) error {
+	v, err := config.LoadVectorBackend()
+	if err != nil || !v.External() {
+		return err
+	}
+	idx, err := app.NewVectorIndex(v)
+	if err != nil {
+		return err
+	}
+	name := v.Prefix + "_" + h.cleanup
+	drop := h.close
+	h.close = func(ctx context.Context) error {
+		return errors.Join(drop(ctx), idx.Drop(context.WithoutCancel(ctx), name))
+	}
+	return vectorsync.New(h.st, idx, name, name, dim).Sync(ctx)
 }
 
 // ingestGroup posts every session of the group. withNotes=false drops note

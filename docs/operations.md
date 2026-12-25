@@ -22,8 +22,9 @@ onemem export    write a readable copy of memory (embedded mode)
 onemem version   print the version
 ```
 
-The only runtime dependency is PostgreSQL 16 with the pgvector extension. Every
-deployment mode uses the same database.
+The only required dependency is PostgreSQL 16 with the pgvector extension. Every
+deployment mode uses the same database. Qdrant or Milvus can take over vector
+search; see [section 7.5](#75-vector-index-in-qdrant-or-milvus).
 
 ## 2. Configuration
 
@@ -155,10 +156,11 @@ onemem migrate --db-url postgres://...   # same, as a flag
 - Migration uses the owner connection. The order is `--db-url`, then
   `ONEMEM_ADMIN_DB_URL`, then `ONEMEM_DB_URL`.
 - Running `migrate` again on a migrated database does nothing.
-- The schema is one file, `0001_init.sql`, in the repository's migration directory.
-  Later schema changes are added as new numbered files, so an existing database
-  upgrades in order.
-- There is no automatic rollback. To go back, restore a backup and start the older binary.
+- The schema is a list of numbered files in the repository's migration directory,
+  starting with `0001_init.sql`. A file never changes after it was deployed, so an
+  existing database upgrades in order.
+- There is no automatic rollback. To go back, stop the server, restore a backup taken
+  before the migration and start the older binary.
 - Run `migrate` as a deploy step before the server starts. The server does not
   migrate itself, so replicas cannot race each other. A server on an old schema
   answers `/readyz` with `schema: stale` until you migrate.
@@ -194,8 +196,11 @@ scripts/backup-restore.sh restore --pg "$OWNER_DSN" ./backups/onemem-<timestamp>
 - A dump does not contain roles. The restore creates the missing roles and the
   `vector` extension first, so the restored tables are usable. If the owner
   cannot create roles, run `scripts/roles.sql` as an administrator before the restore.
-- A restore runs in one transaction. It either replaces the `onemem` schema
-  completely or changes nothing.
+- Stop the server before a restore. The restore runs in one transaction. It either
+  replaces the `onemem` schema completely or changes nothing. Views and other objects
+  of your own that depend on the schema are dropped with it.
+- The script writes the dump as plain SQL to a temporary file first, so it needs
+  that much free space.
 - A new cluster also needs the serving login created again, because its
   password is not in the dump.
 - Keep backups for 7 to 30 days. Take one daily and one before every migration.
@@ -229,6 +234,7 @@ Its exit status is `0` when every check passes, `1` when there is a warning, and
 - the database connection and the schema version;
 - row level security on every table that holds tenant data, and the roles the server uses;
 - the search and vector indexes, and whether the vector width matches the embedding setting;
+- the copy of the vectors in Qdrant or Milvus, when one is configured;
 - the login the server uses, and whether it can bypass row level security;
 - the token and link tables in federated and hub-managed modes;
 - reachability and contents of the JWKS sources, in federated mode;
@@ -280,6 +286,8 @@ values come from a fixed set. The main series are:
 | `onemem_events_ingested_total` | `result` = `accepted`, `duplicate`, `rejected` | Events by outcome |
 | `onemem_cache_hits_total` | `layer` | Cache hits by layer |
 | `onemem_extract_backlog` | none | Pending candidates plus queued extraction jobs |
+| `onemem_vector_index_backlog` | none | Facts whose copy in Qdrant or Milvus may be out of date |
+| `onemem_vector_index_oldest_seconds` | none | How long the oldest of them has waited |
 | `onemem_model_request_duration_seconds` | `capability` = `embed`, `chat`, `rerank` | Model call latency |
 | `onemem_model_errors_total` | `capability`, `code` | Model call failures |
 | `onemem_model_tokens_total` | `capability`, `direction` | Model tokens used |
@@ -340,7 +348,55 @@ onemem embed backfill --batch 64         # embed facts that have no vector yet
 - A fact with no vector is still found by text search. The embedding queue fills
   it in later.
 
-### 7.5 Rotate signing keys and API tokens
+### 7.5 Vector index in Qdrant or Milvus
+
+pgvector is the default and needs nothing else to run. Use Qdrant or Milvus when
+you already operate one, or when vector search should not load the database.
+Answers do not get better: PostgreSQL still filters and scores every fact, and the
+index only proposes which facts to look at.
+
+```bash
+# With Docker Compose. In .env: ONEMEM_VECTOR_API_KEY=<a key you choose>. In onemem.env:
+#   ONEMEM_VECTOR_BACKEND=qdrant
+#   ONEMEM_VECTOR_URL=http://qdrant:6333
+docker compose --profile qdrant up -d
+
+onemem vectors status     # which index is used and how far it is behind
+onemem vectors verify     # look up the id of every stored vector in the index; exit 1 on a difference
+onemem vectors reindex    # with the server stopped: the next start builds the index again
+```
+
+For Milvus use `--profile milvus` and `http://milvus:19530`. That service has no
+password, so keep it inside the Compose network. Tested versions are Qdrant 1.20.3
+and Milvus 2.6.26.
+
+- **Switching on.** The server copies the existing vectors in the background.
+  pgvector answers until the copy is complete.
+- **What is copied.** The id, the tenant and user ids, and the vector of each fact.
+  Text stays in PostgreSQL, but a vector can reveal what its text was about, so
+  protect the index like the database. Decisions, skills and procedures are few and
+  stay in pgvector.
+- **New and forgotten facts.** A new fact is found by its meaning about a second
+  later than with pgvector. A forgotten fact disappears from answers at once, and
+  its vector leaves the index about a second later.
+- **When the index is down.** Writes go on and wait in a queue. Recall answers from
+  its other sources and reports `vector_unavailable`. The queue empties by itself
+  when the index is back. Until then the vectors of forgotten facts stay in the index.
+- **When its data is lost.** The server notices within a minute or so and builds the
+  index again.
+- **At every start.** The server compares the ids in the index with the database and
+  repairs a difference before the index answers. pgvector answers until then.
+- **Switching off.** Remove `ONEMEM_VECTOR_BACKEND` and restart. The server logs the
+  name of the collection it leaves behind, and `onemem vectors status` lists it.
+  Delete that collection yourself, because it still holds vectors and forgetting no
+  longer reaches it.
+- **Backups.** Back up PostgreSQL only. Stop the server before you restore the
+  database or the index, and start it afterwards, so that it compares the two.
+- **Copies of a whole PostgreSQL server.** A staging server made from a snapshot or a
+  physical backup would use the same collection as the original. Give it its own
+  `ONEMEM_VECTOR_COLLECTION_PREFIX` before its first start.
+
+### 7.6 Rotate signing keys and API tokens
 
 **Federated.** Publish the new public key next to the old one in the identity
 provider's JWKS, start signing with the new key identifier, and remove the old
@@ -365,6 +421,7 @@ with `--overlap 0`. Each rotation writes an audit row that names the prefixes, n
 | `503` on every request | `/readyz` and the database log | Restore the database connection or the database. Do not restart the server in a loop. |
 | `seq_conflict` errors rising | The client's log and session state | The client reconciles its session. Do not reset sequence numbers on the server. |
 | Recall is slow | Whether rerank is enabled, and the database plan | Turn rerank off in the policy. Check the database. |
+| Recall reports `vector_unavailable` | `onemem doctor` and `onemem vectors status` | Restore Qdrant or Milvus, or remove `ONEMEM_VECTOR_BACKEND` and restart to use pgvector. |
 | Tokens rejected on every request | The JWKS URL, the clock and `iss` and `aud` | Fix the setting or the identity provider. Do not turn verification off. |
 | `tenant_mismatch` | The token's claims against the request body | The client is wrong. Do not weaken tenant checks. |
 | Migration fails | The version, the lock and the disk | Restore the backup, fix the cause, and run the migration again. |

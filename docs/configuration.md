@@ -125,7 +125,22 @@ endpoint is switched on by its base URL. The full list of suffixes, defaults
 and the local server setup is in [local-dev-models.md](local-dev-models.md).
 Keys never belong in the policy file.
 
-### 2.9 Settings that stop the server
+### 2.9 Vector index
+
+PostgreSQL holds every vector and answers vector search through pgvector. These
+settings add a copy of the fact vectors in Qdrant or Milvus that does the search
+instead. [operations.md](operations.md#75-vector-index-in-qdrant-or-milvus)
+says when that is worth it and how to run it.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ONEMEM_VECTOR_BACKEND` | `pgvector` | `pgvector`, `qdrant` or `milvus`. |
+| `ONEMEM_VECTOR_URL` | none | HTTP address of the index, for example `http://127.0.0.1:6333` for Qdrant or `http://127.0.0.1:19530` for Milvus. Required unless the backend is `pgvector`. |
+| `ONEMEM_VECTOR_API_KEY` | unset | Key of Qdrant. For Milvus, an API key or `user:password`. |
+| `ONEMEM_VECTOR_COLLECTION_PREFIX` | `onemem` | Start of the collection name. The rest names the database, so several servers can share one index. A server on a snapshot or physical copy of another's PostgreSQL needs its own prefix. |
+| `ONEMEM_VECTOR_TIMEOUT` | `1s` | Longest wait for one search, up to `30s`. After it, recall answers without vector search over facts. |
+
+### 2.10 Settings that stop the server
 
 Some older names are rejected on purpose, so that a setting does not silently do nothing.
 The server refuses to start when it sees one of these:
@@ -135,7 +150,7 @@ The server refuses to start when it sees one of these:
 - Any `ONEMEM_MODEL_*` variable. Use the `ONEMEM_LLM_*`, `ONEMEM_EMBEDDING_*` and `ONEMEM_RERANK_*` families.
 - A malformed value in a model variable, such as an invalid number or boolean.
 
-### 2.10 Variables for clients and the Python SDK
+### 2.11 Variables for clients and the Python SDK
 
 These are read by the `onemem mcp` command and by the Python SDK, not by the server.
 

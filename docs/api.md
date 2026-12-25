@@ -369,6 +369,7 @@ for a prompt. It needs `memory.read`.
 | `embedding_dim_mismatch` | The model's vector width differs from the stored width. See [local-dev-models.md](local-dev-models.md). |
 | `rerank_disabled` | The rerank step failed or timed out, so the fused order was kept |
 | `graph_unavailable` | The graph source failed. The other sources answered. |
+| `vector_unavailable` | Qdrant or Milvus is configured and did not answer in time. Facts were found by their words and links only. |
 | `rewrite_unavailable` | The query rewrite model failed. The original query was used. |
 
 - With no matching item the response is `200` with `items: []`. That is not an error.

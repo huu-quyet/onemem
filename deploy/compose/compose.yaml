@@ -61,11 +61,63 @@ services:
       ONEMEM_DB_URL: postgres://onemem_serve:${ONEMEM_SERVE_PASSWORD}@postgres:5432/${POSTGRES_DB:-onemem}?sslmode=disable
       ONEMEM_LISTEN_ADDR: 0.0.0.0:8080
       ONEMEM_LOG_FORMAT: json
+      # Shared with the qdrant service below, so it comes from `.env`, also for an
+      # index that runs elsewhere. In onemem.env it is ignored.
+      ONEMEM_VECTOR_API_KEY: ${ONEMEM_VECTOR_API_KEY:-}
     ports:
       - "127.0.0.1:8080:8080"
     # Twice ONEMEM_SHUTDOWN_TIMEOUT plus 5 s for traces; the default is 10 s.
     stop_grace_period: 45s
     restart: unless-stopped
 
+  # Optional copies of the fact vectors, started with `--profile qdrant` or
+  # `--profile milvus`. Then set ONEMEM_VECTOR_BACKEND and ONEMEM_VECTOR_URL in
+  # onemem.env. Neither publishes a port: only this network reaches them.
+  qdrant:
+    profiles: [qdrant]
+    image: qdrant/qdrant:v1.20.3
+    environment:
+      QDRANT__SERVICE__API_KEY: ${ONEMEM_VECTOR_API_KEY:-}
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes:
+      - qdrant:/qdrant/storage
+    restart: unless-stopped
+
+  milvus:
+    profiles: [milvus]
+    image: milvusdb/milvus:v2.6.26
+    command: ["milvus", "run", "standalone"]
+    # One process with its own etcd and local files. For a cluster, run Milvus
+    # yourself and point ONEMEM_VECTOR_URL at it.
+    environment:
+      DEPLOY_MODE: STANDALONE
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/embedEtcd.yaml
+      COMMON_STORAGETYPE: local
+    configs:
+      - source: milvus-etcd
+        target: /milvus/configs/embedEtcd.yaml
+    volumes:
+      - milvus:/var/lib/milvus
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+      retries: 6
+    restart: unless-stopped
+
+configs:
+  milvus-etcd:
+    content: |
+      listen-client-urls: http://127.0.0.1:2379
+      advertise-client-urls: http://127.0.0.1:2379
+      quota-backend-bytes: 4294967296
+      auto-compaction-mode: revision
+      auto-compaction-retention: '1000'
+
 volumes:
   pgdata:
+  qdrant:
+  milvus:

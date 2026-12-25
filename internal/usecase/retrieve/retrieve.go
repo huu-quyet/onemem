@@ -2,6 +2,7 @@ package retrieve
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -62,6 +63,10 @@ func (q Query) Journal() bool { return q.Facts && q.MinConfidence <= 0 }
 
 // DegradedGraph means the graph source failed and the others answered alone.
 const DegradedGraph = "graph_unavailable"
+
+// DegradedVector means the external vector index failed. Facts were found by their
+// words and links alone. Decisions keep their vectors in PostgreSQL.
+const DegradedVector = "vector_unavailable"
 
 // SourceJournal names the source of raw turns. Their kind is `event`, which is
 // also a kind of fact, so only the source tells them apart.
@@ -171,7 +176,7 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 	g, gctx := errgroup.WithContext(ctx)
 
 	var factList, eventList, vectorList, graphList, decisionList, decisionVectorList, lessonList []Candidate
-	var graphErr error
+	var graphErr, vectorErr error
 	if q.Decisions {
 		g.Go(func() error {
 			var err error
@@ -218,6 +223,9 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 		g.Go(func() error {
 			var err error
 			vectorList, err = r.vectorCandidates(gctx, scope, sq, vec)
+			if errors.Is(err, domain.ErrVectorIndex) && gctx.Err() == nil {
+				vectorErr, err = err, nil
+			}
 			return err
 		})
 	}
@@ -227,6 +235,11 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 	if graphErr != nil {
 		slog.Warn("graph recall failed", "err", graphErr)
 		res.Degraded = append(res.Degraded, DegradedGraph)
+		res.Transient = true
+	}
+	if vectorErr != nil {
+		slog.Warn("vector recall failed", "err", vectorErr)
+		res.Degraded = append(res.Degraded, DegradedVector)
 		res.Transient = true
 	}
 	eventList = currentSessionLast(eventList, q.CurrentSession)

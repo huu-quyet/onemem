@@ -67,6 +67,8 @@ type Config struct {
 	// "tomorrow" in a turn and for "last week" in a query. Nil means UTC.
 	Timezone *time.Location
 
+	Vectors VectorBackend
+
 	RateLimitEnabled   bool
 	RateLimitIPRPS     float64
 	RateLimitIPBurst   int
@@ -149,6 +151,9 @@ func Load(ov Overrides) (Config, error) {
 
 	loc, err := Timezone()
 	if err != nil {
+		return Config{}, err
+	}
+	if c.Vectors, err = LoadVectorBackend(); err != nil {
 		return Config{}, err
 	}
 	c.Timezone = loc
