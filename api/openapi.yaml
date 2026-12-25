@@ -253,7 +253,8 @@ paths:
       tags: [memory]
       summary: Forget events, facts, or a session
       description: |
-        Tombstones the selection and closes every fact derived from it. With
+        Redacts the selection and erases what was written from it, except the
+        skills and procedures a group, an agent or the tenant owns. With
         `dry_run: true` it reports what would happen and writes nothing. The
         `Idempotency-Key` header makes a retry safe. Requires the
         `memory.forget` scope.

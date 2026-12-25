@@ -9,8 +9,8 @@ It is one Go binary on PostgreSQL with pgvector. Agents reach it over MCP, HTTP,
 - **Nothing is lost by summarizing.** Each message goes into an append-only journal. Facts and summaries are built from it and can be built again.
 - **Facts have a history.** When something changes, the old fact ends and the new one starts, so an agent can tell what is true now from what used to be.
 - **Recall is fast and predictable.** It calls no language model unless you turn on query rewriting or reranking. Without an embedding model it still searches by words.
-- **People stay apart.** Row level security in PostgreSQL separates tenants and users, and the server connects as a role that cannot bypass it.
-- **Forgetting is real.** Forget a message, a session or everything that matches a query, and what was derived from it goes too.
+- **People stay apart.** Row level security in PostgreSQL separates tenants and users, and the server works on memory in a role that cannot bypass it.
+- **Forgetting erases copies too.** Forget a message, a session or everything that matches a query, and the facts, summaries, profile versions and personal skills written from it are erased with it. The [API guide](docs/api.md#4-post-v1forget-erase-memory) lists what is kept.
 - **Your models, your keys.** Any OpenAI-compatible endpoint works for extraction, embeddings and reranking. All three are optional.
 
 ## Quick start

@@ -30,10 +30,11 @@ type erased struct {
 	candidates, episodes       int
 	lessons, decisions, habits int
 	profiles                   int
+	registry                   int // skill and procedure versions
 }
 
 func (e erased) derived() int {
-	return len(e.factIDs) + e.summaries + e.episodes + e.lessons + e.decisions + e.habits + e.profiles
+	return len(e.factIDs) + e.summaries + e.episodes + e.lessons + e.decisions + e.habits + e.profiles + e.registry
 }
 
 // erase redacts the journal rows first and then everything written from them.
@@ -97,7 +98,39 @@ func erase(ctx context.Context, tx pgx.Tx, e erasure) (erased, error) {
 			*d.count = n
 		}
 	}
-	return out, nil
+	out.registry, err = eraseRegistry(ctx, tx, e, events)
+	return out, err
+}
+
+// eraseRegistry deletes the skill and procedure versions a user wrote for
+// themselves from the events. Versions owned by a group, an agent or the tenant
+// stay: other people work with them, and memory.forget is not the right to take
+// them away. A run stays as a count without the report of the host.
+func eraseRegistry(ctx context.Context, tx pgx.Tx, e erasure, events []string) (int, error) {
+	const cites = `user_id IS NOT NULL AND source_event_ids && $3::text[]::uuid[]`
+	if _, err := tx.Exec(ctx, `
+		UPDATE onemem.skills SET supersedes_id = NULL
+		 WHERE tenant_id = $1 AND (nullif($2, '') IS NULL OR user_id = nullif($2, '')::uuid)
+		   AND supersedes_id IN (SELECT id FROM onemem.skills WHERE tenant_id = $1 AND `+cites+`)`,
+		e.tenantID, e.userID, events); err != nil {
+		return 0, fmt.Errorf("unlink skills: %w", err)
+	}
+	total := 0
+	for _, table := range []string{"skills", "procedures"} {
+		n, err := deleteDerived(ctx, tx, e, table, cites, events)
+		if err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE onemem.procedure_runs SET outcome = NULL, event_ids = '{}'
+		 WHERE tenant_id = $1 AND (nullif($2, '') IS NULL OR user_id = nullif($2, '')::uuid)
+		   AND (event_ids && $3::text[]::uuid[] OR session_id = nullif($4, '')::uuid)`,
+		e.tenantID, e.userID, events, e.sessionID); err != nil {
+		return 0, fmt.Errorf("erase run outcomes: %w", err)
+	}
+	return total, nil
 }
 
 // settleErasure makes cached and stored copies of the erased text unreachable.

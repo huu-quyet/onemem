@@ -14,7 +14,7 @@ The first release of OneMem.
 - Facts are extracted from conversation in the background. Extracted facts wait for review unless the policy turns on automatic acceptance.
 - Notes, lessons and decisions can be stored, and decisions can be proposed and then accepted. Accepted decisions are returned by recall.
 - Skills and procedures are stored as versions that belong to a user, an agent, a group or the tenant.
-- Forgetting erases the selected memory and everything derived from it. A retention purge clears rows marked `short` after their window. Rows marked `legal_hold` are never cleared.
+- Forgetting erases the selected memory and what was written from it, including the user's own skills and procedures that cite it. Shared skills and procedures are kept. A retention purge clears rows marked `short` after their window. Rows marked `legal_hold` are never cleared.
 - Recall traces and feedback are kept for 30 days by default. Feedback is evidence for later tuning and does not change ranking by itself.
 
 ### Recall

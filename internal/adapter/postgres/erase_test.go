@@ -68,7 +68,7 @@ func remains(t *testing.T, dsn string) []string {
 	t.Helper()
 	db := testpg.SQL(t, dsn)
 	var out []string
-	for _, table := range []string{"events", "memory_facts", "memory_candidates", "episodes", "lessons", "profiles", "entities", "idempotency_keys"} {
+	for _, table := range []string{"events", "memory_facts", "memory_candidates", "episodes", "lessons", "profiles", "entities", "idempotency_keys", "skills", "procedures", "procedure_runs"} {
 		var n int
 		if err := db.QueryRow(`SELECT count(*) FROM onemem.` + table + ` AS r WHERE to_jsonb(r)::text LIKE '%` + secretWord + `%'`).Scan(&n); err != nil {
 			t.Fatal(err)
@@ -260,5 +260,60 @@ func TestForgetRacesWithWriters(t *testing.T) {
 	}
 	if got := remains(t, dsn); len(got) != 0 {
 		t.Fatalf("still in %v", got)
+	}
+}
+
+// A skill or procedure written from a turn repeats it. The user's own versions
+// go with the turn; what a team shares is not one member's to erase.
+func TestForgetErasesTheUsersOwnRegistryRows(t *testing.T) {
+	ctx := context.Background()
+	st, dsn := newTestStore(t)
+	session := newSession(t, st)
+	turn := newEvent(session, event.KindTurn, "my pin is "+secretWord)
+	appendAll(t, st, turn)
+	skill := func(owner domain.Owner, name, content string, sources ...string) string {
+		t.Helper()
+		curator := testScope
+		curator.CanShare = true
+		sk, err := st.PutSkill(ctx, curator, domain.SkillInput{Owner: owner, Name: name, Description: "d", WhenToUse: "w",
+			Content: content, SourceEventIDs: sources})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sk.ID
+	}
+	skill(domain.Owner{}, "unlock", "use "+secretWord, turn.EventID)
+	next := skill(domain.Owner{}, "unlock", "ask first")
+	shared := skill(domain.Owner{Kind: "tenant"}, "handbook", "how we unlock", turn.EventID)
+	proc, err := st.PutProcedure(ctx, testScope, domain.ProcedureInput{Name: "unlock", Goal: "g",
+		Steps: []string{"type " + secretWord}, SourceEventIDs: []string{turn.EventID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.PutProcedure(ctx, testScope, domain.ProcedureInput{Name: "lock", Goal: "g", Steps: []string{"turn the key"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, dsn, `INSERT INTO onemem.procedure_runs (id, tenant_id, user_id, procedure_id, session_id, outcome)
+		VALUES ($1, $2, $3, $4, $5, $6)`, event.NewUUIDv7(), testScope.TenantID, testScope.UserID, other.ID, session,
+		`{"note":"`+secretWord+`"}`)
+
+	res, err := st.Forget(ctx, testScope, domain.ForgetSelector{SessionID: session}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := remains(t, dsn); len(got) != 0 {
+		t.Fatalf("still in %v", got)
+	}
+	if res.Derived < 2 {
+		t.Fatalf("derived = %d, want the skill and the procedure counted", res.Derived)
+	}
+	for _, id := range []string{next, shared} {
+		if _, err := st.SkillByID(ctx, testScope, id); err != nil {
+			t.Fatalf("skill %s was lost: %v", id, err)
+		}
+	}
+	if _, err := st.ProcedureByID(ctx, testScope, proc.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("procedure = %v, want ErrNotFound", err)
 	}
 }

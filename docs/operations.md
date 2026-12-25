@@ -31,9 +31,11 @@ All settings are environment variables or `serve` flags. The full list, with
 defaults, is in [configuration.md](configuration.md#2-process-settings). Two
 rules matter for operations:
 
-- The server connects as a restricted login. It refuses a superuser, a login
+- In the `federated` and `hub_managed` modes the server connects as a restricted
+  login. It refuses a superuser, a login
   that bypasses row level security, and a login that owns the schema. Use the
-  owner connection only for migrations and administration.
+  owner connection only for migrations and administration. The `embedded` mode
+  accepts an owner login, and `onemem doctor` warns about it.
 - Keep secrets, such as the database password, token keys and the encryption key,
   in your secret store or environment. Do not put them in files that are
   committed to version control.

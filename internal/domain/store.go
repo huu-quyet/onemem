@@ -255,7 +255,8 @@ type ForgetResult struct {
 	FactsClosed int
 	// Candidates counts pending candidates deleted because they cited a
 	// forgotten event; Derived counts rendered copies (cache prefixes, context
-	// blocks, query text, episodes) that were purged or redacted.
+	// blocks, query text, episodes) and rows written from it, such as the user's
+	// own skills, that were purged or redacted.
 	Candidates int
 	Derived    int
 }

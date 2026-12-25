@@ -412,7 +412,9 @@ you pass `false`. Use a dry run first and check the counts.
 What "erase" means:
 
 - Erased events are redacted. Their text is no longer returned, and recall cannot find it.
-- Anything derived from an erased event is removed too, including summaries of its session and profile versions that cite it. A profile that cited an erased event must be written again.
+- What was written from an erased event is erased too: facts, pending candidates, summaries of its session, episodes, lessons, decisions, habits, recall traces, and the profile versions, skills and procedures of the user that cite it. A profile that cited an erased event must be written again.
+- Skills and procedures that belong to a group, an agent or the tenant are kept, because other people use them. Someone with `memory.share` can deprecate them. A skill or procedure that repeats an event without citing it in `source_event_ids` is not found either.
+- The export files and database backups you made earlier are not changed.
 - The audit log keeps a record of who asked and which selector was used. It does not keep the content.
 - Legal-hold facts are never erased by `before` or by the retention purge.
 
