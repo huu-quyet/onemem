@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import gc
 import json
 import os
 import subprocess
@@ -13,7 +15,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from onemem import APIError, EmbeddingModel, EmbeddedHubError, OneMem, code_of
+from onemem import APIError, BackgroundWriter, EmbeddingModel, EmbeddedHubError, OneMem, _sharing, code_of, embedded
+from onemem._calls import Call
+from onemem.embedded import _ready
 
 SDK = Path(__file__).resolve().parents[1]
 RUN = uuid.uuid4().hex[:8]
@@ -113,7 +117,7 @@ def test_processes_share_a_server_and_survive_its_owner(options):
         assert state["runs"]
 
         third = Worker(options)
-        assert not third.hello["runs"] and third.hello["url"] == first.hello["url"]
+        assert not third.hello["runs"] and third.say("the new server is found")["ok"]
         third.end()
     finally:
         first.process.kill()
@@ -193,6 +197,10 @@ def test_a_process_with_other_settings_does_not_join_silently(options, caplog):
         other = options["db_url"].replace("/onemem_test", "/another_database")
         with pytest.raises(EmbeddedHubError, match="another db_url"):
             OneMem(users=True, **{**options, "db_url": other})
+        with pytest.raises(EmbeddedHubError, match="another encryption"):
+            OneMem(users=True, env={"ONEMEM_ENCRYPTION_ENABLED": "true"}, **options)
+        with pytest.raises(EmbeddedHubError, match="another tenant"):
+            OneMem(users=True, env={"ONEMEM_TENANT_SLUG": "other"}, **options)
         # A rotated password is the same database.
         renewed = options["db_url"].replace("postgres:test@", "postgres:renewed@")
         caplog.clear()
@@ -208,3 +216,107 @@ def test_the_server_can_use_a_login_that_does_not_own_the_schema(options):
         memory.for_user(f"erin-{RUN}").retain("a login without rights")
         role = next(check for check in memory.check() if check["name"] == "login-role")
         assert role["status"] == "ok", role
+
+
+def test_clients_follow_a_server_that_was_started_again(options, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    with OneMem(users=True, **{**options, "data_dir": "relative"}) as memory:
+        alice = memory.for_user(f"frank-{RUN}")
+        alice.retain("before the crash")
+        old = memory._address.read()
+        # The watcher keeps working after the program changes its directory.
+        monkeypatch.chdir(SDK)
+        memory._process.kill()
+        deadline = time.monotonic() + 60
+        while memory._address.read().instance == old.instance:
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        new = memory._address.read()
+        assert new.token != old.token and old.token not in repr(old)
+        alice.retain("after the crash")
+
+        async def ask():
+            async with alice.asyncio() as client:
+                return await client.recall("crash")
+
+        asyncio.run(ask())
+
+
+def test_another_program_on_the_port_is_not_believed(options, hub):
+    with OneMem(users=True, **options) as memory:
+        real = memory._address.read()
+        client = memory.for_user(f"grace-{RUN}")
+        # As after a crash, when another program got the port first. It says yes to everything.
+        memory._address.write(real._replace(url=hub.url))
+        with pytest.raises(APIError) as info:
+            client.recall("anything")
+        assert code_of(info.value) == "hub_unreachable"
+        assert not _ready(real._replace(url=hub.url))[0]
+        # Another OneMem refuses before it stores anything.
+        answer = httpx.post(f"{real.url}/v1/memories", json={}, headers={"X-OneMem-Instance": "another"})
+        assert answer.status_code == 421
+        memory._address.write(real)
+        client.retain("for this server")
+
+
+def test_a_process_does_not_follow_to_another_database(options):
+    with OneMem(users=True, **options) as memory:
+        real = memory._address.read()
+        client = memory.for_user(f"heidi-{RUN}")
+        memory._address.write(real._replace(instance="next", settings={**real.settings, "db_url": "another"}))
+        with pytest.raises(APIError, match="another db_url"):
+            client.retain("which database is this?")
+        memory._address.write(real)
+
+
+def test_every_request_names_its_user(options):
+    with OneMem(users=True, **options) as memory:
+        address = memory._address.read()
+        headers = {"Authorization": f"Bearer {address.token}"}
+        for path in ("/v1/recall", "/mcp"):
+            assert httpx.post(address.url + path, json={"query": "x"}, headers=headers).status_code == 400
+        with pytest.raises(APIError, match="without users"):
+            memory.for_user("local").recall("x")
+        for bad in (None, True, 1.5):
+            with pytest.raises(ValueError):
+                memory.for_user(bad)
+        # Tenant-wide memory would show one person's text to everybody.
+        shared = {"name": "for-everybody", "description": "x", "when_to_use": "x", "content": "x", "owner": "tenant"}
+        with pytest.raises(APIError) as info:
+            memory.for_user("mallory")._send(Call("POST", "/v1/skills", dict, json=shared))
+        assert info.value.status == 403, info.value
+        writer = BackgroundWriter(memory.client)
+        with pytest.raises(ValueError, match="user="):
+            writer.retain("whose is this?")
+        writer.close()
+
+
+def test_a_server_that_hangs_is_replaced(options, monkeypatch):
+    monkeypatch.setattr(embedded, "_LOOK_EVERY", 0.1)
+    with OneMem(users=True, **options) as memory:
+        hung = memory._process
+        monkeypatch.setattr(embedded, "_alive", lambda url: memory._process is not hung)
+        deadline = time.monotonic() + 60
+        while memory._process is hung or not memory.running:
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        assert hung.poll() is not None
+
+
+def test_a_forked_child_leaves_the_temporary_directory(options):
+    memory = OneMem(**{**options, "data_dir": None})
+    try:
+        tmp, process, lock = memory._tmp, memory._process, memory._lock
+        fd, lock._fd = lock._fd, None
+        embedded._instances.clear()
+        embedded._instances.add(memory)
+        memory._process = None
+        held = set(_sharing._held)
+        embedded._after_fork()
+        gc.collect()
+        assert memory.data_dir.is_dir()
+        _sharing._held.update(held)
+        lock._fd, memory._process, memory._tmp = fd, process, None
+    finally:
+        memory.close()
+        tmp.cleanup()

@@ -63,7 +63,9 @@ ONEMEM_AUTH_MODE=embedded ONEMEM_DB_URL='postgres://...' onemem serve
 
 Set `ONEMEM_EMBEDDED_TOKEN` to a random value of at least 32 characters. Every
 request then needs it as `Authorization: Bearer`, and names its user in
-`X-OneMem-User`, with the rules of section 4.3.1. The application is trusted to name
+`X-OneMem-User`, with the rules of section 4.3.1. A request
+without a user gets `400 invalid_request`, and so does the user of
+`ONEMEM_USER_EXTERNAL_REF`. The token does not carry `memory.share`. The application is trusted to name
 the right person. The Python class `OneMem(users=True)` starts such a server and makes
 the token. See [sdk.md](sdk.md#python-with-its-own-server).
 

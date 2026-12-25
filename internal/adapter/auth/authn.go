@@ -31,6 +31,9 @@ type Principal struct {
 	// Groups are the groups of UserID that the credential vouches for: a claim of
 	// the JWT, or the header of a service that acts for the user.
 	Groups domain.GroupRefs
+	// NamesUser is set for an application whose every request has to name its user.
+	// Without that check, a forgotten name would put everybody in one memory.
+	NamesUser bool
 }
 
 // HasScope reports whether the principal holds a scope.
@@ -129,10 +132,11 @@ func EmbeddedService(ctx context.Context, dir ServiceDirectory, tenantSlug, toke
 		return nil, fmt.Errorf("service principal %q: %w", embeddedClient, err)
 	}
 	return embeddedServiceAuth{sha256.Sum256([]byte(token)), Principal{
-		TenantID: tenantID,
-		UserID:   id,
-		Mode:     config.ModeEmbedded,
-		Scopes:   []string{"memory.read", "memory.write", "memory.forget", "memory.curate", "memory.share", "memory.delegate"},
+		TenantID:  tenantID,
+		UserID:    id,
+		Mode:      config.ModeEmbedded,
+		Scopes:    []string{"memory.read", "memory.write", "memory.forget", "memory.curate", "memory.delegate"},
+		NamesUser: true,
 	}}, nil
 }
 

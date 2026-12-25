@@ -13,7 +13,11 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Callable, NamedTuple
+
+import httpx
+
+INSTANCE_HEADER = "X-OneMem-Instance"
 
 if sys.platform == "win32":
     import msvcrt
@@ -89,12 +93,13 @@ class ProcessLock:
 class Address(NamedTuple):
     url: str
     token: str
+    # Names one run of the server, so that another program on its port is noticed.
+    instance: str
     # What the server runs with, as digests by group, to compare with the caller's.
     settings: dict[str, str] = {}
 
-    @property
-    def port(self) -> int:
-        return int(self.url.rpartition(":")[2])
+    def __repr__(self) -> str:
+        return f"Address({self.url!r})"
 
 
 class AddressFile:
@@ -109,9 +114,17 @@ class AddressFile:
     def read(self) -> Address | None:
         try:
             value: Any = json.loads(self._path.read_text(encoding="utf-8"))
-            return Address(str(value["url"]), str(value["token"]), dict(value["settings"]))
+            return Address(str(value["url"]), str(value["token"]), str(value["instance"]), dict(value["settings"]))
         except (OSError, ValueError, KeyError, TypeError):
             return None
+
+    def version(self) -> tuple[int, int, int]:
+        """Changes when the file is replaced."""
+        try:
+            found = self._path.stat()
+        except OSError:
+            return (0, 0, 0)
+        return (found.st_mtime_ns, found.st_size, found.st_ino)
 
     def write(self, address: Address) -> None:
         part = self._path.with_suffix(".part")
@@ -126,3 +139,102 @@ class AddressFile:
                 if attempt == 49:
                     raise
                 time.sleep(0.02)
+
+
+class Route:
+    """Leads every request to the server that runs now.
+
+    A server that is started again has another port and token. The clients keep
+    working because they look at the address file before each request.
+    """
+
+    def __init__(self, file: AddressFile, address: Address, accept: Callable[[Address], None]) -> None:
+        self._file = file
+        self._accept = accept
+        self._guard = threading.Lock()
+        # Read again once: the file may have changed since the caller read it.
+        self._version: tuple[int, int, int] | None = None
+        self._address = address
+
+    def address(self) -> Address:
+        """The current address. Raises when its server may not be used."""
+        version = self._file.version()
+        if version != self._version:
+            with self._guard:
+                found = self._file.read()
+                if found is not None:
+                    if found.instance != self._address.instance:
+                        try:
+                            self._accept(found)
+                        except RuntimeError as err:
+                            raise httpx.ConnectError(str(err)) from err
+                    self._address, self._version = found, version
+        return self._address
+
+    def direct(self, request: httpx.Request) -> Address:
+        address = self.address()
+        url = httpx.URL(address.url)
+        request.url = request.url.copy_with(scheme=url.scheme, host=url.host, port=url.port)
+        request.headers["Host"] = url.netloc.decode("ascii")
+        request.headers[INSTANCE_HEADER] = address.instance
+        if address.token:
+            request.headers["Authorization"] = f"Bearer {address.token}"
+        return address
+
+    def moved(self, address: Address) -> bool:
+        return self.address().instance != address.instance
+
+
+def _is_from(response: httpx.Response, address: Address) -> bool:
+    return response.headers.get(INSTANCE_HEADER) == address.instance
+
+
+def _stranger(request: httpx.Request) -> httpx.HTTPError:
+    return httpx.RemoteProtocolError("another program answers at the address of the server", request=request)
+
+
+class RouteTransport(httpx.BaseTransport):
+    def __init__(self, route: Route) -> None:
+        self._route = route
+        self._http = httpx.HTTPTransport()
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        address = self._route.direct(request)
+        try:
+            response = self._http.handle_request(request)
+        except httpx.ConnectError:
+            # Nothing was sent, so it can go to the server that replaced this one.
+            if not self._route.moved(address):
+                raise
+            address = self._route.direct(request)
+            response = self._http.handle_request(request)
+        if not _is_from(response, address):
+            response.close()
+            raise _stranger(request)
+        return response
+
+    def close(self) -> None:
+        self._http.close()
+
+
+class AsyncRouteTransport(httpx.AsyncBaseTransport):
+    def __init__(self, route: Route) -> None:
+        self._route = route
+        self._http = httpx.AsyncHTTPTransport()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        address = self._route.direct(request)
+        try:
+            response = await self._http.handle_async_request(request)
+        except httpx.ConnectError:
+            if not self._route.moved(address):
+                raise
+            address = self._route.direct(request)
+            response = await self._http.handle_async_request(request)
+        if not _is_from(response, address):
+            await response.aclose()
+            raise _stranger(request)
+        return response
+
+    async def aclose(self) -> None:
+        await self._http.aclose()

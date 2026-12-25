@@ -200,7 +200,7 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	traced := tracing.Middleware(func(r *http.Request) string { return requestIDFrom(r.Context()) })
-	return s.recoverer(s.requestID(s.logRequests(traced(s.guardHost(mux)))))
+	return s.recoverer(s.requestID(s.logRequests(traced(s.guardHost(s.guardInstance(mux))))))
 }
 
 // Drain waits for the background work a 2xx/202 response already accepted: the

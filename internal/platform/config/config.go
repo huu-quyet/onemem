@@ -61,6 +61,9 @@ type Config struct {
 	// EmbeddedToken makes embedded mode serve the users of one application: a
 	// request needs the token and may name its user.
 	EmbeddedToken string
+	// InstanceID tells this run of the server from any other program on the same
+	// port. A request that names another one is refused.
+	InstanceID string
 
 	CacheDriver string
 	CacheDir    string
@@ -188,6 +191,7 @@ func Load(ov Overrides) (Config, error) {
 		c.DBURL = ov.DBURL
 	}
 	c.EmbeddedToken = os.Getenv("ONEMEM_EMBEDDED_TOKEN")
+	c.InstanceID = os.Getenv("ONEMEM_INSTANCE_ID")
 	c.PolicyFile = firstNonEmpty(ov.PolicyFile, os.Getenv("ONEMEM_POLICY_FILE"))
 
 	if c.CacheDir == "" {
