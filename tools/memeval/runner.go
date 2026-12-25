@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -77,6 +78,8 @@ type hub struct {
 	backend string
 	cleanup string
 	st      *postgres.Store
+	// realDates sends sessions with their dataset dates through the import mode.
+	realDates bool
 	// maskedTurns counts dataset texts whose credential-shaped strings were
 	// masked before ingest (see maskCredentials).
 	maskedTurns int
@@ -229,6 +232,9 @@ func ingestGroup(ctx context.Context, h *hub, group runGroup, eventSession map[s
 	for _, session := range group.sessions {
 		events := make([]event.Event, 0, len(session.Turns)+len(session.Notes)+1)
 		hubSession := hubSessionID(group.key, session.ID)
+		if day, err := time.Parse(time.RFC3339, session.Date); h.realDates && err == nil {
+			base, step = day.UTC(), 0
+		}
 		start := newEvent(hubSession, next())
 		start.Kind = event.KindSessionStart
 		start.Session = &event.Session{Source: event.SourceStartup}
@@ -346,6 +352,8 @@ func (r *runner) measure(ctx context.Context, h *hub, inst loaders.Instance, gro
 		Dataset:        inst.Dataset,
 		ID:             inst.ID,
 		Category:       inst.Category,
+		Cluster:        inst.Haystack,
+		Returned:       []string{},
 		Abstain:        inst.Abstain,
 		Gold:           len(inst.GoldSessions),
 		Items:          len(resp.Items),
@@ -367,6 +375,7 @@ func (r *runner) measure(ctx context.Context, h *hub, inst loaders.Instance, gro
 	result.Kinds = map[string]int{}
 	for _, item := range resp.Items {
 		result.Kinds[item.Kind]++
+		result.Returned = append(result.Returned, contentDigest(item.Content))
 	}
 	if !inst.Abstain && len(inst.GoldSessions) > 0 {
 		gold := map[string]bool{}
@@ -443,8 +452,10 @@ func (r *runner) measure(ctx context.Context, h *hub, inst loaders.Instance, gro
 
 func (r *runner) startHub(ctx context.Context, groupKey string, run int) (*hub, error) {
 	key := fmt.Sprintf("%s-r%d", groupKey, run)
+	// The process id keeps two evaluations on one server from dropping each
+	// other's databases: the first thing startPostgres does is drop its name.
 	digest := sha256.Sum256([]byte(key))
-	tag := hex.EncodeToString(digest[:6])
+	tag := fmt.Sprintf("%s_%d", hex.EncodeToString(digest[:6]), os.Getpid())
 	return r.startPostgres(ctx, tag)
 }
 
@@ -614,6 +625,9 @@ func (h *hub) postEvents(ctx context.Context, events []event.Event) error {
 		return err
 	}
 	request.Header.Set("Content-Type", "application/json")
+	if h.realDates {
+		request.Header.Set("X-OneMem-Replay", "true")
+	}
 	response, err := h.client.Do(request)
 	if err != nil {
 		return err
@@ -670,13 +684,17 @@ type recallResponse struct {
 }
 
 func (h *hub) recall(ctx context.Context, query string) (recallResponse, error) {
-	payload, err := json.Marshal(map[string]any{
+	return h.recallRequest(ctx, map[string]any{
 		"query":           query,
 		"budget_tokens":   evalBudgetTokens,
 		"include_context": true,
 		"top_k":           evalTopK,
 		"kinds":           []string{"fact"},
 	})
+}
+
+func (h *hub) recallRequest(ctx context.Context, body map[string]any) (recallResponse, error) {
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return recallResponse{}, err
 	}
@@ -690,12 +708,12 @@ func (h *hub) recall(ctx context.Context, query string) (recallResponse, error) 
 		return recallResponse{}, err
 	}
 	defer response.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+	raw, _ := io.ReadAll(io.LimitReader(response.Body, 8<<20))
 	if response.StatusCode != http.StatusOK {
-		return recallResponse{}, fmt.Errorf("POST /v1/recall: %s: %s", response.Status, strings.TrimSpace(string(body)))
+		return recallResponse{}, fmt.Errorf("POST /v1/recall: %s: %s", response.Status, strings.TrimSpace(string(raw)))
 	}
 	var out recallResponse
-	if err := json.Unmarshal(body, &out); err != nil {
+	if err := json.Unmarshal(raw, &out); err != nil {
 		return recallResponse{}, fmt.Errorf("decode recall response: %w", err)
 	}
 	return out, nil

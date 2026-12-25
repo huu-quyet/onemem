@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sync"
 
 	"github.com/huu-quyet/onemem/internal/domain/llm"
@@ -29,6 +30,9 @@ const (
 	cassetteOff    = ""
 	cassetteRecord = "record"
 	cassetteReplay = "replay"
+	// cassetteResume continues an interrupted recording: held answers are
+	// reused, the rest are asked and appended.
+	cassetteResume = "resume"
 )
 
 // errCassetteMiss is returned on replay when a request was never recorded.
@@ -62,7 +66,7 @@ type cassette struct {
 func openCassette(path, mode string) (*cassette, error) {
 	c := &cassette{mode: mode, entries: map[string]json.RawMessage{}}
 	switch mode {
-	case cassetteReplay:
+	case cassetteReplay, cassetteResume:
 		f, err := os.Open(path)
 		if err != nil {
 			return nil, err
@@ -85,7 +89,15 @@ func openCassette(path, mode string) (*cassette, error) {
 			}
 			c.entries[e.Key] = e.Resp
 		}
-		return c, sc.Err()
+		if err := sc.Err(); err != nil || mode == cassetteReplay {
+			return c, err
+		}
+		out, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		c.out, c.w = out, bufio.NewWriter(out)
+		return c, nil
 	case cassetteRecord:
 		f, err := os.Create(path)
 		if err != nil {
@@ -94,13 +106,19 @@ func openCassette(path, mode string) (*cassette, error) {
 		c.out, c.w = f, bufio.NewWriter(f)
 		return c, nil
 	default:
-		return nil, fmt.Errorf("cassette mode must be record or replay, got %q", mode)
+		return nil, fmt.Errorf("cassette mode must be record, resume or replay, got %q", mode)
 	}
 }
 
 // writeHeader records the model names; it is called once before any answer.
 func (c *cassette) writeHeader(h cassetteHeader) error {
 	h.Type = "header"
+	if c.mode == cassetteResume {
+		if h != c.header {
+			return errors.New("cassette: recorded with other models; start a new one")
+		}
+		return nil
+	}
 	c.header = h
 	return c.writeLine(h)
 }
@@ -130,10 +148,31 @@ func (c *cassette) Close() error {
 	return c.out.Close()
 }
 
+var uuidText = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+// cassetteKey hashes one request. Every run gives its rows new ids, and a prompt
+// quotes them, so an id counts only as "the first one mentioned", "the second
+// one" and so on.
 func cassetteKey(kind, model string, req any) string {
 	raw, _ := json.Marshal(req)
+	seen := map[string]string{}
+	raw = uuidText.ReplaceAllFunc(raw, func(id []byte) []byte {
+		name, ok := seen[string(id)]
+		if !ok {
+			name = fmt.Sprintf("id-%d", len(seen))
+			seen[string(id)] = name
+		}
+		return []byte(name)
+	})
 	sum := sha256.Sum256(append([]byte(kind+"\x00"+model+"\x00"), raw...))
 	return hex.EncodeToString(sum[:])
+}
+
+func (c *cassette) held(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.entries[key]
+	return ok
 }
 
 // do answers one request: from the cassette on replay, from live (and then
@@ -179,12 +218,46 @@ type cassetteEmbedder struct {
 func (e cassetteEmbedder) Model() string { return e.model }
 func (e cassetteEmbedder) Dim() int      { return e.dim }
 func (e cassetteEmbedder) Embed(ctx context.Context, kind llm.Kind, texts []string) ([][]float32, error) {
-	var out [][]float32
-	err := e.c.do("embed", e.model, struct {
-		Kind  llm.Kind `json:"kind"`
-		Texts []string `json:"texts"`
-	}{kind, texts}, &out, func() (any, error) { return e.inner.Embed(ctx, kind, texts) })
-	return out, err
+	// One entry per text: which texts share a batch depends on timing.
+	type request struct {
+		Kind llm.Kind `json:"kind"`
+		Text string   `json:"text"`
+	}
+	out := make([][]float32, len(texts))
+	var missing []int
+	for i, text := range texts {
+		if !e.c.held(cassetteKey("embed", e.model, request{kind, text})) {
+			missing = append(missing, i)
+		}
+	}
+	fresh := map[int][]float32{}
+	if len(missing) > 0 && e.inner != nil {
+		ask := make([]string, len(missing))
+		for j, i := range missing {
+			ask[j] = texts[i]
+		}
+		vecs, err := e.inner.Embed(ctx, kind, ask)
+		if err != nil {
+			return nil, err
+		}
+		if len(vecs) != len(ask) {
+			return nil, fmt.Errorf("embedder returned %d vectors for %d texts", len(vecs), len(ask))
+		}
+		for j, i := range missing {
+			fresh[i] = vecs[j]
+		}
+	}
+	for i, text := range texts {
+		if err := e.c.do("embed", e.model, request{kind, text}, &out[i], func() (any, error) {
+			if v, ok := fresh[i]; ok {
+				return v, nil
+			}
+			return nil, errCassetteMiss
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 type cassetteReranker struct {

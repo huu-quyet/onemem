@@ -111,7 +111,12 @@ func (e *extractor) session(ctx context.Context, sessionID string) (extractionSt
 	if err != nil {
 		return extractionStats{}, fmt.Errorf("read extract job: %w", err)
 	}
-	return jobStats(job)
+	stats, err := jobStats(job)
+	if err == nil && stats.JobsFailed > 0 {
+		// Without its facts the system under test is another system.
+		err = fmt.Errorf("extraction of session %s ended as %q: %s", sessionID, job.Status, job.Error)
+	}
+	return stats, err
 }
 
 // jobStats converts a finished job row into run counts.
