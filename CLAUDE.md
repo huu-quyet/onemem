@@ -1,6 +1,6 @@
 # OneMem
 
-Self-hosted memory server for AI agents: one Go binary (HTTP API, MCP server, CLI) on PostgreSQL with pgvector, plus a Python SDK. Read `README.md` for the product and `docs/README.md` for the documentation index.
+Self-hosted memory server for AI agents: one Go binary (HTTP API, MCP server, CLI) on PostgreSQL with pgvector, plus Python and TypeScript SDKs. Read `README.md` for the product and `docs/README.md` for the documentation index.
 
 ## Commands
 
@@ -14,7 +14,8 @@ export ONEMEM_TEST_PG_DSN='postgres://postgres:test@localhost:55433/onemem_test?
 
 - One package: `go test ./internal/usecase/recall`
 - Everything: `make ci` (gofmt, vet, build, test, schema check)
-- After changing the event envelope: edit `docs/schemas/event-v1.schema.json`, then run `make sync-schema`. The copy under `internal/` is generated.
+- After changing the event envelope: edit `api/event-v1.schema.json`, then run `make sync-schema`. The copy under `internal/` is generated.
+- After changing `api/openapi.yaml`: run `make sync-schema`. It also writes `sdk/typescript/src/schema.ts`.
 - Retrieval quality: `go run ./tools/memeval -h`. Run it before and after a change to ranking, extraction or assembly.
 
 `TestPerfRecall` in `test/e2e` measures wall-clock time. If it fails, rerun it alone and compare with the previous commit on the same machine before blaming the change. Leave its limits as they are.
@@ -30,11 +31,13 @@ export ONEMEM_TEST_PG_DSN='postgres://postgres:test@localhost:55433/onemem_test?
 
 ## Schema
 
-Nothing is deployed yet, so the whole schema is `internal/adapter/postgres/migrate/sql/0001_init.sql`: edit that file instead of adding a migration. After the first deployment it is frozen and changes go into new files.
+`internal/adapter/postgres/migrate/sql/0001_init.sql` is deployed and frozen: `onemem migrate` refuses a database whose applied file changed. Put every schema change in a new numbered file next to it, and keep it safe for a database that holds data.
 
 ## Documentation and git
 
-- `docs/` is listed in `.gitignore` although most of it is tracked. A new file there needs `git add -f`.
-- Update the matching page in `docs/` in the same commit as a behavior change. Mark breaking changes with `!` in the commit type.
-- `docs/reports/` holds dated evidence. Add a new report instead of editing an old one.
+- `docs/` holds user guides only. Design documents, plans and measurement reports stay local in `docs/internal/`, `plans/` and `reports/`, which git ignores. A public page never links to them.
+- Machine-readable contracts live in `api/`: `openapi.yaml`, `event-v1.schema.json` and the event fixtures.
+- Update the matching guide in the same commit as a behavior change. Mark breaking changes with `!` in the commit type.
+- Reports are dated evidence. Add a new one instead of editing an old one.
+- The logo and the social images come from `brand/build.py`. Edit the script, not the images.
 - The repository is public. Keep credentials, customer names and local paths out of commits.
