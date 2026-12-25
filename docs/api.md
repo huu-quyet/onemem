@@ -623,7 +623,33 @@ It needs `memory.read`.
  "request_id": "..."}
 ```
 
-### 5.1.2 `GET /v1/recalls` and `POST /v1/feedback`
+### 5.1.2 `POST /v1/explore`
+
+Follows the connections between facts. Use it when an answer needs several of them,
+such as the city of the team whose lead owns a project. It needs `memory.read` and
+calls no model.
+
+```json
+{"about": "Atlas", "depth": 3}
+```
+
+```json
+{"facts": [
+  {"id": "0190...", "kind": "fact", "content": "Atlas is owned by Lan.", "subject": "Atlas",
+   "relation": "is owned by", "object": "Lan", "step": 1, "via": "Atlas", "confidence": 0.9,
+   "valid_from": "2026-12-01T08:00:00Z", "event_ids": ["0190..."]},
+  {"id": "0190...", "kind": "fact", "content": "Lan works in Platform.", "step": 2, "via": "Lan", "...": "..."}],
+ "request_id": "..."}
+```
+
+- `about` names people, projects or things. A question works too: the search starts at the names in it. A name counts when all of its words are there. If there is no such name, one shared word is enough.
+- `depth` is how many facts away to look: 1 to 3, 2 by default. `limit` is 20 by default and at most 50. The nearest facts come first.
+- `step` is the distance, `via` the name that led to the fact, and `replaces` the statement that was true before it.
+- `min_confidence`, `valid_at` and `scope_key` work as in recall. A fact that they hide, or that was replaced or forgotten, does not connect others either.
+- Only facts with a subject and an object connect names. Extraction from conversation stores both. The answer shows links between facts, not between decisions or lessons.
+- At most 50 facts are followed at each step. For a name that hundreds of facts share, the most certain and newest are used.
+
+### 5.1.3 `GET /v1/recalls` and `POST /v1/feedback`
 
 Every recall leaves a trace: which items were returned, from which sources, the
 cache layer, the policy version and the latency. The question and the content
@@ -671,6 +697,7 @@ tools over standard input and output. [sdk.md](sdk.md) and
 | `note` | Stores one lasting fact, or a lesson with `mistake` and `guard` | `memory.write` and `memory.curate` |
 | `decide` | Proposes a decision. It is accepted only when the user confirms. | `memory.write` and `memory.curate` |
 | `forget` | Previews what would be erased. It erases only after the user confirms. | `memory.forget` |
+| `explore` | Follows connections from a name through several facts | `memory.read` |
 | `feedback` | Says whether a recall helped | `memory.write` |
 
 - There is no MCP session. Each request stands alone. A write joins the session named by its `session_id` argument, or a session for the current day when you give none.

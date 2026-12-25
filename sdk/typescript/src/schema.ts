@@ -168,6 +168,37 @@ export type Entity = {
   alias?: string;
 };
 
+export type ExploreRequest = {
+  /** Names of the people, projects or things to start from. */
+  about: string;
+  /** How many facts away to look. */
+  depth?: number;
+  limit?: number;
+  min_confidence?: number;
+  /** Only facts in force at this time. */
+  valid_at?: string;
+  /** Also follow facts of this project. */
+  scope_key?: string;
+};
+
+export type LinkedFact = {
+  id: string;
+  kind: string;
+  content: string;
+  subject?: string;
+  relation?: string;
+  object?: string;
+  /** 1 for a fact that has one of the names asked about. */
+  step: number;
+  /** The name through which the fact was reached. */
+  via: string;
+  /** The statement that was true before this one. */
+  replaces?: string;
+  confidence: number;
+  valid_from: string;
+  event_ids?: string[];
+};
+
 export type Habit = {
   kind: string;
   type?: string;

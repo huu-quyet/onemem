@@ -327,6 +327,38 @@ type Entity struct {
 	Alias string `json:"alias,omitempty"`
 }
 
+// ExploreRequest starts at the names in About and follows the names that facts share.
+type ExploreRequest struct {
+	About string `json:"about"`
+	// Depth is how many facts away to look, 1 to 3; 0 uses the hub default of 2.
+	Depth int `json:"depth,omitempty"`
+	// Limit caps the facts, at most 50; 0 uses the hub default of 20.
+	Limit         int     `json:"limit,omitempty"`
+	MinConfidence float64 `json:"min_confidence,omitempty"`
+	// ValidAt asks for the facts in force at this RFC 3339 time.
+	ValidAt  string `json:"valid_at,omitempty"`
+	ScopeKey string `json:"scope_key,omitempty"`
+}
+
+// LinkedFact is a fact that Explore reached.
+type LinkedFact struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Content  string `json:"content"`
+	Subject  string `json:"subject,omitempty"`
+	Relation string `json:"relation,omitempty"`
+	Object   string `json:"object,omitempty"`
+	// Step is 1 for a fact that has one of the names asked about.
+	Step int `json:"step"`
+	// Via is the name through which the fact was reached.
+	Via string `json:"via"`
+	// Replaces is the statement that was true before this one.
+	Replaces   string    `json:"replaces,omitempty"`
+	Confidence float64   `json:"confidence"`
+	ValidFrom  time.Time `json:"valid_from"`
+	EventIDs   []string  `json:"event_ids,omitempty"`
+}
+
 // Habit is an entity the user keeps working with. Count is a number of turns.
 type Habit struct {
 	Kind     string    `json:"kind"`

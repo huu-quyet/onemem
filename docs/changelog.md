@@ -24,6 +24,7 @@ The first release of OneMem.
 - An optional rerank step reorders the top candidates. If it fails, recall keeps its earlier order and reports `rerank_disabled`.
 - Recall understands simple time phrases, such as "last week", and favours the facts from that window.
 - A user's habits, meaning the entities they work with most often, can be recalled and counted.
+- `POST /v1/explore`, the MCP tool `explore` and the SDK method follow the names that facts share, up to three facts away.
 - The packed context gives the date of each memory and includes matching turns from earlier sessions, so a model can tell a new value from the one it replaced.
 - A note and the fact written from it are returned once.
 - Extraction reads the date of each turn and stores "tomorrow" as a calendar date. `ONEMEM_TIMEZONE` sets the time zone of those dates.

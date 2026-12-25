@@ -42,6 +42,8 @@ var specToGo = map[string]string{
 	"MemoriesRequest":           "internal/adapter/httpserver.memoriesRequest",
 	"MemoryMessage":             "internal/adapter/httpserver.memoryMessage",
 	"Entity":                    "internal/domain.Entity",
+	"ExploreRequest":            "internal/adapter/httpserver.exploreRequest",
+	"LinkedFact":                "internal/adapter/httpserver.linkedFactView",
 	"Habit":                     "internal/adapter/httpserver.habitView",
 	"RecallTrace":               "internal/adapter/httpserver.traceView",
 	"FeedbackRequest":           "internal/adapter/httpserver.feedbackRequest",
@@ -474,6 +476,8 @@ func TestOpenAPICoversTheGoSDK(t *testing.T) {
 		{"CompactResponse", onemem.CompactResult{}},
 		{"Event", onemem.Event{}},
 		{"MemoriesRequest", onemem.RetainRequest{}},
+		{"ExploreRequest", onemem.ExploreRequest{}},
+		{"LinkedFact", onemem.LinkedFact{}},
 		{"Habit", onemem.Habit{}},
 		{"FeedbackRequest", onemem.FeedbackRequest{}},
 	}

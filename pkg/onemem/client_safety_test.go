@@ -65,6 +65,7 @@ func TestForUserSendsNothingForAMalformedID(t *testing.T) {
 			"compact":  func() error { _, err := user.Compact(ctx, CompactRequest{}); return err },
 			"job":      func() error { _, err := user.CompactionJob(ctx, "j"); return err },
 			"profile":  func() error { _, err := user.Profile(ctx, ""); return err },
+			"explore":  func() error { _, err := user.Explore(ctx, ExploreRequest{About: "x"}); return err },
 			"habits":   func() error { _, err := user.Habits(ctx, HabitQuery{}); return err },
 			"feedback": func() error { return user.Feedback(ctx, FeedbackRequest{}) },
 		}
