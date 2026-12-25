@@ -401,7 +401,7 @@ func BenchmarkRecall(b *testing.B) {
 		content := fmt.Sprintf("Benchmark fact %d: PostgreSQL and pgvector back the storage layer.", i)
 		seed = append(seed, event.Event{
 			SchemaVersion: 1,
-			EventID:       fmt.Sprintf("bench-%06d", i),
+			EventID:       event.NewUUIDv7(),
 			TenantID:      auth.SeedTenantID,
 			UserID:        auth.SeedUserID,
 			AgentID:       "claude-code",

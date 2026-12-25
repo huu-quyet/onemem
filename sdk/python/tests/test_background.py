@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import socket
 import threading
 import time
 
@@ -8,8 +9,11 @@ import pytest
 from onemem import AsyncClient, BackgroundWriter, Client
 
 
-def test_retain_does_not_wait_for_a_dead_hub():
-    writer = BackgroundWriter(Client("http://127.0.0.1:1", timeout=1), max_pending=2)
+def test_retain_does_not_wait_for_a_hub_that_hangs():
+    # The kernel accepts the connection and nobody answers it.
+    silent = socket.create_server(("127.0.0.1", 0))
+    url = f"http://127.0.0.1:{silent.getsockname()[1]}"
+    writer = BackgroundWriter(Client(url, timeout=1), max_pending=2)
     started = time.monotonic()
     accepted = [writer.retain("x") for _ in range(10)]
     assert time.monotonic() - started < 0.5
@@ -17,6 +21,7 @@ def test_retain_does_not_wait_for_a_dead_hub():
     writer.close(timeout=0.2)
     assert writer.dropped >= 7
     assert not writer.retain("late")
+    silent.close()
 
 
 def test_a_retry_repeats_the_same_message_ids(hub):
