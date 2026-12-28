@@ -82,7 +82,7 @@ jobs:
           docker compose -f deploy/compose/compose.yaml -f ports.yaml up -d --wait --wait-timeout 300 qdrant milvus
       # -v shows a skipped backend, which would otherwise pass unnoticed.
       - run: go test -v -count=1 ./internal/adapter/vectorindex
-      - run: go test -v -count=1 -run 'Copy|Owner|Forgetting|Index|Neighbours|Leaving' ./internal/app
+      - run: go test -v -count=1 ./internal/app
 
   vulncheck:
     runs-on: ubuntu-latest

@@ -82,3 +82,17 @@ func TestCompareSelectsOneSystemOfAQAReport(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestCompareFailsWhenAQuestionStopsBeingScored(t *testing.T) {
+	a := writeReportFile(t, "a.json", instances(nil))
+	b := writeReportFile(t, "b.json", instances(func(rows []instanceResult) { rows[1].Scored = false }))
+	for _, order := range [][]string{{a, b}, {b, a}} {
+		var out bytes.Buffer
+		if err := runCompare(append([]string{"-fail-on-change"}, order...), &out, &out); !errors.Is(err, errReportsDiffer) {
+			t.Fatalf("err = %v\n%s", err, out.String())
+		}
+		if !strings.Contains(out.String(), "scored on one side only: 1  q2") {
+			t.Errorf("output:\n%s", out.String())
+		}
+	}
+}

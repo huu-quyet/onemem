@@ -122,6 +122,16 @@ func (r *runner) runOnce(ctx context.Context, run int) (runResult, error) {
 	var embedded embedCounts
 	masked := 0
 	start := time.Now()
+	// A model reads the day of every turn: the extractor in its prompt, the judge
+	// in the rendered context. A cassette is keyed on those requests, so the days
+	// come from the dataset and not from the day of the run.
+	dated := r.opt.Models.Chatter != nil
+	if dated {
+		if n := dateSessions(r.ds); n > 0 {
+			r.ds.Limitations = append(r.ds.Limitations, fmt.Sprintf(
+				"%d sessions have no date in the dataset; they were dated one day apart in dataset order.", n))
+		}
+	}
 	for _, group := range r.groups() {
 		if err := ctx.Err(); err != nil {
 			return runResult{}, err
@@ -133,6 +143,7 @@ func (r *runner) runOnce(ctx context.Context, run int) (runResult, error) {
 		if err != nil {
 			return runResult{}, err
 		}
+		h.realDates = dated
 		eventSession := map[string]string{}
 		if err := ingestGroup(ctx, h, group, eventSession, !r.opt.Extract); err != nil {
 			_ = h.close(ctx)
@@ -246,6 +257,10 @@ func ingestGroup(ctx context.Context, h *hub, group runGroup, eventSession map[s
 	// P0 rejects events more than 24h from server time, so dataset dates are
 	// rebased into the recent past while preserving their relative order.
 	base := time.Now().UTC().Add(-6 * time.Hour).Truncate(time.Second)
+	if h.realDates {
+		// For a session with no date: it must not take the day of the run.
+		base = time.Date(2024, 1, 1, 9, 0, 0, 0, time.UTC)
+	}
 	step := 0
 	next := func() time.Time {
 		step++

@@ -4,10 +4,12 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/huu-quyet/onemem/internal/adapter/auth"
 	"github.com/huu-quyet/onemem/internal/domain"
+	"github.com/huu-quyet/onemem/internal/domain/event"
 	"github.com/huu-quyet/onemem/internal/platform/tracing"
 	"github.com/huu-quyet/onemem/internal/usecase/assemble"
 	"github.com/huu-quyet/onemem/internal/usecase/recall"
@@ -116,7 +118,8 @@ func (s *Server) handleRecall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scope := scopeAs(p, req.Scope.AgentID)
-	scope.SessionID, scope.ScopeKey = req.Scope.SessionID, req.Scope.ScopeKey
+	scope.SessionID = sessionUUID(p, req.Scope.AgentID, req.Scope.SessionID)
+	scope.ScopeKey = req.Scope.ScopeKey
 	if !domain.ValidateScopeKey(scope.ScopeKey) {
 		// Checked before the policy lookup, which is keyed by it.
 		writeError(w, r, http.StatusBadRequest, "invalid_request",
@@ -140,6 +143,15 @@ func (s *Server) handleRecall(w http.ResponseWriter, r *http.Request) {
 	out.TraceID, out.RequestID = res.TraceID, requestIDFrom(ctx)
 	tracing.SetAttributes(span, tracing.Int(tracing.KeyItems, len(out.Items)), tracing.Degraded(out.Degraded))
 	writeJSON(w, http.StatusOK, out)
+}
+
+// sessionUUID resolves the session a client names, the way POST /v1/memories
+// does, so a recall belongs to the session of the turns that were written.
+func sessionUUID(p auth.Principal, agentID, name string) string {
+	if name = strings.TrimSpace(name); name == "" {
+		return ""
+	}
+	return event.HostSessionID(p.TenantID, p.UserID, firstNonEmpty(agentID, p.AgentID, defaultMemoriesAgent), name)
 }
 
 // toUseCase parses what only the wire format leaves open.

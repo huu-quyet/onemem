@@ -258,9 +258,9 @@ def test_another_program_on_the_port_is_not_believed(options, hub):
             client.recall("anything")
         assert code_of(info.value) == "hub_unreachable"
         assert not _ready(real._replace(url=hub.url))[0]
-        # Another OneMem refuses before it stores anything.
-        answer = httpx.post(f"{real.url}/v1/memories", json={}, headers={"X-OneMem-Instance": "another"})
-        assert answer.status_code == 421
+        # It was asked who it is, and was told nothing else.
+        assert {r.path for r in hub.recorded} == {"/healthz", "/readyz"}
+        assert not any("authorization" in r.headers or r.body for r in hub.recorded)
         memory._address.write(real)
         client.retain("for this server")
 
@@ -313,6 +313,10 @@ def test_a_forked_child_leaves_the_temporary_directory(options):
     memory = OneMem(**{**options, "data_dir": None})
     try:
         tmp, process, lock = memory._tmp, memory._process, memory._lock
+        # A forked child has no watcher thread, so this process stops its own first.
+        memory._stop.set()
+        memory._watcher.join()
+        memory._stop.clear()
         fd, lock._fd = lock._fd, None
         embedded._instances.clear()
         embedded._instances.add(memory)

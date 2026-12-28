@@ -9,7 +9,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -105,14 +104,6 @@ type snapshot struct {
 	// embedder is shared by retrieval and registry selection, so a request pays
 	// for at most one query embedding. Nil without an embedding model.
 	embedder llm.Embedder
-	// rewritten keeps the reworded query: a request that ranks twice pays the
-	// model once.
-	rewritten *rewrittenQuery
-}
-
-type rewrittenQuery struct {
-	once       sync.Once
-	text, code string
 }
 
 // Recall answers one request. An error for which IsInvalidRequest holds is the
@@ -187,7 +178,7 @@ func (s *Service) Recall(ctx context.Context, scope domain.Scope, req Request, r
 // snapshot reads the versions the caches depend on. After a failed read recall
 // still answers, from the store alone.
 func (s *Service) snapshot(ctx context.Context, scope domain.Scope, resolved policy.Resolved) snapshot {
-	snap := snapshot{scope: scope, policy: resolved, indexVersion: "0", rewritten: &rewrittenQuery{}}
+	snap := snapshot{scope: scope, policy: resolved, indexVersion: "0"}
 	versions, epochErr := s.Store.CacheVersions(ctx, scope)
 	if epochErr == nil {
 		snap.epochCold, snap.epochHot, snap.journal = versions.Cold, versions.Hot, versions.Journal

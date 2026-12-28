@@ -1,6 +1,9 @@
 package retrieve
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // dropRestated removes a journal hit that says exactly what a recalled fact says
 // when the fact was written from it, as a note is. The fact takes the better
@@ -9,7 +12,7 @@ import "strings"
 func dropRestated(cands []Candidate) []Candidate {
 	facts := map[string]int{}
 	for i, c := range cands {
-		if c.Source == SourceJournal || c.Kind == KindDecision || c.Kind == KindLesson {
+		if fromJournal(c) || c.Kind == KindDecision || c.Kind == KindLesson {
 			continue
 		}
 		for _, id := range c.Provenance {
@@ -28,7 +31,7 @@ func dropRestated(cands []Candidate) []Candidate {
 		if placed[i] {
 			continue
 		}
-		if c.Source == SourceJournal {
+		if fromJournal(c) {
 			if at, ok := facts[c.ID+"\x00"+foldSpace(c.Content)]; ok {
 				if at < i || placed[at] {
 					continue
@@ -42,6 +45,12 @@ func dropRestated(cands []Candidate) []Candidate {
 		out = append(out, c)
 	}
 	return out
+}
+
+// fromJournal reports whether c is a raw turn. A turn that other lists ranked
+// too, such as the temporal one, names all of them in Source.
+func fromJournal(c Candidate) bool {
+	return slices.Contains(strings.Split(c.Source, "+"), SourceJournal)
 }
 
 func foldSpace(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }

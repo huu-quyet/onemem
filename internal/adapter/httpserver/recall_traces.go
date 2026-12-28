@@ -58,7 +58,7 @@ func (s *Server) handleListRecalls(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.FromContext(r.Context())
 	params := r.URL.Query()
 	q := domain.RecallTraceQuery{
-		SessionID: params.Get("session_id"), AgentID: params.Get("agent_id"),
+		SessionID: sessionUUID(p, params.Get("agent_id"), params.Get("session_id")), AgentID: params.Get("agent_id"),
 		TurnID: params.Get("turn_id"), RunID: params.Get("run_id"),
 		Before: params.Get("before"), Limit: pageLimit(params),
 	}

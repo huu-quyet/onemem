@@ -2,6 +2,7 @@ package retrieve
 
 import (
 	"context"
+	"slices"
 	"sort"
 
 	"github.com/huu-quyet/onemem/internal/domain/fts"
@@ -18,8 +19,8 @@ const DegradedRerankDisabled = "rerank_disabled"
 // count returns the fused MMR order and DegradedRerankDisabled. An empty
 // candidate list is not a degradation: there is nothing to order, so no model
 // is called and no code is reported.
-func (r *Retriever) rerank(ctx context.Context, query string, fused []Candidate, rp policy.RerankPolicy, lambda float64, topK int) ([]Candidate, string) {
-	fallback := func() []Candidate { return MMR(fused, topK, lambda) }
+func (r *Retriever) rerank(ctx context.Context, query string, fused []Candidate, rp policy.RerankPolicy, lambda float64, topK int, sessionID string) ([]Candidate, string) {
+	fallback := func() []Candidate { return diversify(fused, topK, lambda, sessionID) }
 	if len(fused) == 0 {
 		return fallback(), ""
 	}
@@ -59,16 +60,23 @@ func (r *Retriever) rerank(ctx context.Context, query string, fused []Candidate,
 		return scores[order[i]] > scores[order[j]]
 	})
 
-	out := rp.Out()
-	if out > topK {
-		out = topK
-	}
-	if out > len(order) {
-		out = len(order)
-	}
-	ranked := make([]Candidate, 0, out)
-	for _, idx := range order[:out] {
+	ranked := make([]Candidate, 0, len(order))
+	for _, idx := range order {
 		ranked = append(ranked, cands[idx])
 	}
-	return ranked, ""
+	// The scores know nothing of the caller, so its own turns move down here,
+	// before the page is cut.
+	others, own := splitOwnTurns(ranked, sessionID)
+	if len(own) > 0 {
+		// What the reranker did not see still comes before them.
+		scored := make(map[string]bool, len(cands))
+		for _, c := range cands {
+			scored[c.ID] = true
+		}
+		unseen := slices.DeleteFunc(slices.Clone(fused), func(c Candidate) bool { return scored[c.ID] })
+		unseen, _ = splitOwnTurns(unseen, sessionID)
+		others = append(others, MMR(unseen, topK, lambda)...)
+	}
+	ranked = append(others, own...)
+	return ranked[:min(rp.Out(), topK, len(ranked))], ""
 }

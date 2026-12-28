@@ -73,6 +73,8 @@ type plan struct {
 	withContext bool
 	budget      int
 	filters     string
+	// memo is shared by the copies of the plan.
+	memo *searchMemo
 }
 
 // newPlan validates the request against the tenant policy. A caller may only
@@ -108,6 +110,7 @@ func newPlan(req Request, scope domain.Scope, pol policy.Policy) (plan, error) {
 		budget:      budget,
 		withContext: req.WithContext,
 		filters:     filtersKey(req),
+		memo:        &searchMemo{},
 	}
 	kinds := req.Kinds
 	if len(kinds) == 0 {
@@ -148,14 +151,15 @@ func newPlan(req Request, scope domain.Scope, pol policy.Policy) (plan, error) {
 
 // filtersKey is the filter segment of a cache key. It must change whenever the
 // result set could, so lists are sorted and the validity instant is in UTC.
+// Tags are free text and are quoted: one tag may hold a comma.
 func filtersKey(req Request) string {
 	valid := ""
 	if req.ValidAt != nil {
 		valid = req.ValidAt.UTC().Format(time.RFC3339Nano)
 	}
-	return fmt.Sprintf("k=%s;t=%s;c=%.4f;v=%s;n=%d",
+	return fmt.Sprintf("k=%s;t=%q;c=%.4f;v=%s;n=%d",
 		strings.Join(slices.Sorted(slices.Values(req.Kinds)), ","),
-		strings.Join(slices.Sorted(slices.Values(req.Tags)), ","), req.MinConfidence, valid, req.TopK)
+		slices.Sorted(slices.Values(req.Tags)), req.MinConfidence, valid, req.TopK)
 }
 
 // queryHash is the query segment of a cache key. The agent and the session are
