@@ -31,7 +31,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from .async_client import AsyncClient
 from .background import BackgroundWriter
 from .client import Client
-from .ids import is_uuid
+from .ids import is_uuid, session_uuid
 
 log = logging.getLogger("onemem.langchain")
 
@@ -143,7 +143,7 @@ class OneMemMiddleware(AgentMiddleware):
         key, query, turn, text = found
         if text is None:
             try:
-                text = _rendered(self._for(turn, self._blocking()).recall(query, turn_id=turn.turn, run_id=turn.run, **self._options))
+                text = _rendered(self._recall(self._blocking(), query, turn))
             except Exception as err:  # noqa: BLE001 - memory must never break the agent
                 text = self._gave_up(err)
             self._remember_text(key, text)
@@ -156,12 +156,33 @@ class OneMemMiddleware(AgentMiddleware):
         key, query, turn, text = found
         if text is None:
             try:
-                recall = self._for(turn, self._asyncio()).recall(query, turn_id=turn.turn, run_id=turn.run, **self._options)
+                recall = self._recall(self._asyncio(), query, turn)
                 text = _rendered(await asyncio.wait_for(recall, self._timeout))
             except Exception as err:  # noqa: BLE001 - memory must never break the agent
                 text = self._gave_up(err)
             self._remember_text(key, text)
         return await handler(_with_memory(request, text))
+
+    def _recall(self, client: Any, query: str, turn: Turn) -> Any:
+        """The answer of a blocking client, or what an asyncio one returns to await."""
+        client = self._for(turn, client)
+        return client.recall(
+            query, session_id=self._recall_session(client, turn.session), turn_id=turn.turn, run_id=turn.run,
+            **self._options,
+        )
+
+    def _recall_session(self, client: Any, name: str | None) -> str | None:
+        """The ``session_id`` of a recall, for the session its turn is stored in.
+
+        The hub resolves a session name with the agent id of the request. A client
+        with its own identity would map it with that identity's agent id instead,
+        so the UUID is computed here with the agent id that the turn is stored under.
+        """
+        name = self._session(name)
+        identity = getattr(client, "identity", None)
+        if not name or identity is None or client._user:
+            return name
+        return session_uuid(identity.tenant_id, identity.user_id, self._agent_id, name)
 
     def _lookup(self, request: Any) -> tuple[tuple[Any, ...], str, Turn, str | None] | None:
         """The turn's cache key, query and identity, and its memory when already recalled."""

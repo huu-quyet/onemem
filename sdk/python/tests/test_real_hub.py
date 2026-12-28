@@ -189,3 +189,26 @@ def test_agents_that_share_a_uuid_thread_do_not_conflict(hub):
         assert receipt.accepted
         sessions.add(receipt.session_id)
     assert len(sessions) == 2
+
+
+def test_a_recall_of_the_middleware_is_listed_under_the_session_of_its_turn(hub):
+    pytest.importorskip("langchain")
+    from langchain.agents import create_agent
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from onemem.langchain import OneMemMiddleware, Turn
+
+    thread = f"thread-listed-{RUN}"
+    memory = OneMemMiddleware(
+        hub.client, agent_id="planner", single_user=True, recall_timeout=10,
+        identify=lambda runtime: Turn(session=thread),
+    )
+    agent = create_agent(GenericFakeChatModel(messages=iter([AIMessage("noted")])), middleware=[memory])
+    agent.invoke({"messages": [HumanMessage("we deploy on Fridays")]})
+    assert memory.writer.flush(timeout=30)
+
+    sid = session_uuid(EMBEDDED_TENANT_ID, EMBEDDED_USER_ID, "planner", thread)
+    assert events_of(export(hub), sid), "the turn is not stored in this session"
+    listed = hub.client._http.get("/v1/recalls", params={"session_id": sid})  # no method lists traces
+    assert [r["agent_id"] for r in listed.json()["recalls"]] == ["planner"]

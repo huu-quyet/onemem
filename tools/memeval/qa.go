@@ -183,6 +183,7 @@ func runQA(args []string, stdout, stderr io.Writer) error {
 		Limitations: append(slices.Clone(ds.Limitations),
 			"The answer model also grades. A model may favor its own wording; the calibration line bounds the effect on known answers only.",
 			"Every turn carries its speaker as text. The controls get the session date as text too; onemem gets it as the event time.",
+			"A note that repeats a turn of its session is left out of the controls.",
 			"Latency is measured while other questions run; use the retrieval evaluation for latency claims."),
 	}
 	if undated > 0 {
@@ -366,6 +367,9 @@ func (q *qaRun) system(ctx context.Context, name string) (qaSystemResult, error)
 		wg.Go(func() {
 			for i := range work {
 				group := groups[i]
+				if name != "onemem" {
+					group.sessions = withoutRepeatedNotes(group.sessions)
+				}
 				group.sessions = readableSessions(group.sessions, name != "onemem")
 				sys := q.build(name, ingestMeter, addStats)
 				started := time.Now()
