@@ -61,8 +61,8 @@ type Config struct {
 	// EmbeddedToken makes embedded mode serve the users of one application: a
 	// request needs the token and may name its user.
 	EmbeddedToken string
-	// InstanceID tells this run of the server from any other program on the same
-	// port. A request that names another one is refused.
+	// InstanceID is a secret of this run of the server. It answers the challenge of the
+	// program that started it, which tells the server from another one on its port.
 	InstanceID string
 
 	CacheDriver string

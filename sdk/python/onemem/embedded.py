@@ -7,8 +7,10 @@ server; nothing of it is written again in Python.
     with OneMem(db_url="postgresql://...", data_dir="/var/lib/app/onemem", users=True) as memory:
         memory.for_user("alice").retain("I prefer short answers.")
 
-Processes that name the same ``data_dir`` share one server. When the process that runs
-it ends, another one starts it again within seconds, and the clients follow.
+Processes that name the same ``data_dir`` share one server. A server that crashes is
+started again within seconds, by another process when the one that ran it has ended, and
+the clients follow. They send no token and no content to a program that cannot prove it
+is that server.
 
 The binary is ``binary=``, else ``$ONEMEM_BIN``, else ``onemem`` on ``PATH``.
 """
@@ -34,7 +36,17 @@ from typing import Any, Iterable, Mapping
 
 import httpx
 
-from ._sharing import INSTANCE_HEADER, Address, AddressFile, ProcessLock, Route, RouteTransport, forget_locks
+from ._sharing import (
+    CHALLENGE_HEADER,
+    PROOF_HEADER,
+    Address,
+    AddressFile,
+    ProcessLock,
+    Route,
+    RouteTransport,
+    forget_locks,
+    proves,
+)
 from .onemem_client import OneMemClient
 from .settings import EmbeddingModel, Settings
 
@@ -83,14 +95,16 @@ class OneMem:
     """Runs a server for the lifetime of the object, or joins the one that runs.
 
     Args:
-        policy: ``None`` for the default policy, a path to a complete ``onemem.json``, or
+        policy: ``None`` for the file that ``ONEMEM_POLICY_FILE`` names, else the default
+            policy. Or a path to a complete ``onemem.json``, or
             a dict with only the fields that differ from the default. By default a fact
             waits until a person accepts it; ``{"extract": {"auto_accept": True}}`` lets it
             into recall at once.
         db_url: DSN of the PostgreSQL login that the server uses; ``$ONEMEM_DB_URL``
             when omitted. The database is kept on :meth:`close`.
         admin_db_url: DSN of the login that owns the schema, used only to prepare the
-            database. Without it ``db_url`` does both and must own the schema.
+            database. ``$ONEMEM_ADMIN_DB_URL`` when omitted and ``db_url`` comes from
+            ``$ONEMEM_DB_URL``. Without it ``db_url`` does both and must own the schema.
         users: The application serves several people. Every call then needs
             ``for_user(id)``, and the memory of one person never reaches another.
             Without it all memory belongs to one local user.
@@ -98,10 +112,10 @@ class OneMem:
             replaces the ``ONEMEM_*`` variables of its kind.
         data_dir: Where the cache, the log and the address of the server live.
             Processes with the same directory share one server and must pass the same
-            settings, because the one that starts it decides. Another database, tenant or
-            encryption setting raises; another policy, model or other setting is logged
-            as a warning. When omitted, a temporary
-            directory that is removed on :meth:`close`, and a server that is not shared.
+            settings, because the one that starts it decides. Another database, tenant,
+            encryption setting or encryption key raises; another policy, model or other
+            setting is logged as a warning. When omitted, a temporary directory that is
+            removed on :meth:`close`, and a server that is not shared.
         binary: The onemem binary.
         env: Extra environment for the server. ``ONEMEM_AUTH_MODE`` and the paths
             are always set here.
@@ -135,7 +149,12 @@ class OneMem:
         self._db_url = db_url or (env or {}).get("ONEMEM_DB_URL") or os.environ.get("ONEMEM_DB_URL", "")
         if not self._db_url:
             raise ValueError("db_url is required: pass db_url= or set ONEMEM_DB_URL")
-        self._admin_db_url = admin_db_url or (env or {}).get("ONEMEM_ADMIN_DB_URL") or self._db_url
+        admin = admin_db_url or (env or {}).get("ONEMEM_ADMIN_DB_URL")
+        # The process variable goes with the process's database only: with a db_url
+        # given here it could name the owner of another one.
+        if not admin and not db_url and not (env or {}).get("ONEMEM_DB_URL"):
+            admin = os.environ.get("ONEMEM_ADMIN_DB_URL")
+        self._admin_db_url = admin or self._db_url
         # Absolute, as the other paths: the program may change its directory before a restart.
         self.binary = os.path.abspath(find_binary(binary))
         self._users = users
@@ -158,11 +177,11 @@ class OneMem:
                 inherit_hub_env,
                 {"ONEMEM_VECTOR_": vectors, "ONEMEM_LLM_": llm, "ONEMEM_EMBEDDING_": embedding, "ONEMEM_RERANK_": rerank},
             )
-            self.policy_path = self._policy_file(policy)
+            # The argument wins over the variable, which is set again as an absolute path.
+            named = self._env.pop("ONEMEM_POLICY_FILE", "")
+            self.policy_path = self._policy_file(policy if policy is not None else named or None)
             if self.policy_path:
                 self._env["ONEMEM_POLICY_FILE"] = self.policy_path
-            elif self._env.get("ONEMEM_POLICY_FILE"):
-                self._env["ONEMEM_POLICY_FILE"] = os.path.abspath(self._env["ONEMEM_POLICY_FILE"])
             self._settings = self._digests()
             address = self._join()
             self._route = Route(self._address, address, self._compare)
@@ -175,9 +194,8 @@ class OneMem:
             )
             self.client._needs_user = users
             self.client._route = self._route
-            if self._tmp is None:
-                self._watcher = threading.Thread(target=self._watch, name="onemem-server", daemon=True)
-                self._watcher.start()
+            self._watcher = threading.Thread(target=self._watch, name="onemem-server", daemon=True)
+            self._watcher.start()
         except BaseException:
             self.close()
             raise
@@ -355,6 +373,10 @@ class OneMem:
                 continue
             env = {k: v for k, v in env.items() if not k.upper().startswith(prefix)}
             env.update(value.env())
+        # The program may change its directory before the server is started again.
+        for name, value in env.items():
+            if name.startswith("ONEMEM_") and name.endswith("_API_KEY_FILE") and value:
+                env[name] = os.path.abspath(value)
         if self._users:
             # One program sends the requests of everybody.
             env.setdefault("ONEMEM_RATE_LIMIT_ENABLED", "false")
@@ -366,7 +388,6 @@ class OneMem:
                 "ONEMEM_LOG_FORMAT": "json",
             }
         )
-        env.pop("ONEMEM_POLICY_FILE", None)
         # The process listens on the address chosen below, never one inherited.
         env.pop("ONEMEM_LISTEN_ADDR", None)
         # Passed by environment, not argv: a process list must not show the password.
@@ -374,14 +395,16 @@ class OneMem:
         return env
 
     def _digests(self) -> dict[str, str]:
-        """What must agree between the processes, without passwords and keys."""
+        """What must agree between the processes, as digests: no password or key is written."""
         database = re.sub(r"(?<=://)([^:/?#]*):[^/?#]*@", r"\1@", self._db_url)
         database = re.sub(r"\bpassword\s*=\s*('[^']*'|[^\s&]*)", "", database)
         encrypted = self._env.get("ONEMEM_ENCRYPTION_ENABLED", "").lower() in ("1", "t", "true")
+        # The server takes standard and URL-safe base64, so both spellings are one key.
+        key = self._env.get("ONEMEM_ENCRYPTION_KEY", "").strip().rstrip("=").replace("+", "-").replace("/", "_")
         found = {
             "db_url": _digest(database),
             "tenant": _digest(self._env.get("ONEMEM_TENANT_SLUG", "local")),
-            "encryption": _digest(str(encrypted)),
+            "encryption": _digest(f"on {key}" if encrypted else "off"),
         }
         rest = {k: v for k, v in self._env.items() if k.startswith("ONEMEM_") and not k.endswith(_NOT_COMPARED)}
         for name, prefix in _GROUPS.items():
@@ -529,15 +552,16 @@ def _close_stdin(process: subprocess.Popen[bytes]) -> None:
 
 
 def _ready(address: Address) -> tuple[bool, str]:
+    challenge = secrets.token_urlsafe(16)
     try:
         response = httpx.get(
-            f"{address.url}/readyz", timeout=2, trust_env=False, headers={INSTANCE_HEADER: address.instance}
+            f"{address.url}/readyz", timeout=2, trust_env=False, headers={CHALLENGE_HEADER: challenge}
         )
     except httpx.HTTPError as err:
         return False, str(err)
     if response.status_code != 200:
         return False, f"/readyz {response.status_code}: {response.text[:300]}"
-    if response.headers.get(INSTANCE_HEADER) != address.instance:
+    if not proves(address, challenge, response.headers.get(PROOF_HEADER, "")):
         return False, "another program answers on this port, or the onemem binary is older than this package"
     return True, ""
 

@@ -3,21 +3,33 @@
 They meet in a directory. The process that holds the lock file runs the server; the
 others read its address. The operating system releases the lock when a process dies,
 whatever killed it.
+
+Another program may take the port of a server that died. So every new connection first
+asks the program on the other end to prove that it is the server, and nothing else is
+sent until it has.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, NamedTuple
+from typing import Any, Awaitable, Callable, NamedTuple
 
+import httpcore
 import httpx
 
-INSTANCE_HEADER = "X-OneMem-Instance"
+CHALLENGE_HEADER = "X-OneMem-Challenge"
+PROOF_HEADER = "X-OneMem-Proof"
+# The event of the ``trace`` extension after which a connection is open and still unused.
+_CONNECTED = "connection.connect_tcp.complete"
+_STRANGER = "another program answers at the address of the server"
 
 if sys.platform == "win32":
     import msvcrt
@@ -93,7 +105,8 @@ class ProcessLock:
 class Address(NamedTuple):
     url: str
     token: str
-    # Names one run of the server, so that another program on its port is noticed.
+    # The secret of one run of the server. It proves which program is on the port and is
+    # never sent.
     instance: str
     # What the server runs with, as digests by group, to compare with the caller's.
     settings: dict[str, str] = {}
@@ -176,7 +189,6 @@ class Route:
         url = httpx.URL(address.url)
         request.url = request.url.copy_with(scheme=url.scheme, host=url.host, port=url.port)
         request.headers["Host"] = url.netloc.decode("ascii")
-        request.headers[INSTANCE_HEADER] = address.instance
         if address.token:
             request.headers["Authorization"] = f"Bearer {address.token}"
         return address
@@ -185,12 +197,69 @@ class Route:
         return self.address().instance != address.instance
 
 
-def _is_from(response: httpx.Response, address: Address) -> bool:
-    return response.headers.get(INSTANCE_HEADER) == address.instance
+def proves(address: Address, challenge: str, proof: str) -> bool:
+    """Whether ``proof`` is the answer that only the server at ``address`` can give."""
+    expected = hmac.new(address.instance.encode(), challenge.encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected.encode(), proof.encode())
 
 
-def _stranger(request: httpx.Request) -> httpx.HTTPError:
-    return httpx.RemoteProtocolError("another program answers at the address of the server", request=request)
+def _question(address: Address, request: httpx.Request) -> tuple[str, httpcore.Request]:
+    challenge = secrets.token_urlsafe(16)
+    question = httpcore.Request(
+        "GET",
+        f"{address.url}/healthz",
+        headers={"Host": httpx.URL(address.url).netloc.decode("ascii"), CHALLENGE_HEADER: challenge},
+        extensions={"timeout": request.extensions.get("timeout", {})},
+    )
+    return challenge, question
+
+
+def _check(address: Address, challenge: str, headers: list[tuple[bytes, bytes]]) -> None:
+    proof = next((value for name, value in headers if name.lower() == PROOF_HEADER.lower().encode()), b"")
+    if not proves(address, challenge, proof.decode("latin-1")):
+        raise httpcore.ConnectError(_STRANGER)
+
+
+# Both raise ConnectError: the request was not sent, so it may go to the server that
+# replaced this one.
+def _prove_first(address: Address, request: httpx.Request) -> Callable[[str, dict[str, Any]], None]:
+    def trace(event: str, info: dict[str, Any]) -> None:
+        if event != _CONNECTED:
+            return
+        stream = info["return_value"]
+        try:
+            challenge, question = _question(address, request)
+            answer = httpcore.HTTP11Connection(question.url.origin, stream).handle_request(question)
+            _check(address, challenge, answer.headers)
+            answer.read()
+            answer.close()
+        except BaseException as err:
+            stream.close()
+            if not isinstance(err, Exception):
+                raise
+            raise httpx.ConnectError(str(err) or type(err).__name__, request=request) from err
+
+    return trace
+
+
+def _prove_first_async(address: Address, request: httpx.Request) -> Callable[[str, dict[str, Any]], Awaitable[None]]:
+    async def trace(event: str, info: dict[str, Any]) -> None:
+        if event != _CONNECTED:
+            return
+        stream = info["return_value"]
+        try:
+            challenge, question = _question(address, request)
+            answer = await httpcore.AsyncHTTP11Connection(question.url.origin, stream).handle_async_request(question)
+            _check(address, challenge, answer.headers)
+            await answer.aread()
+            await answer.aclose()
+        except BaseException as err:
+            await stream.aclose()
+            if not isinstance(err, Exception):
+                raise
+            raise httpx.ConnectError(str(err) or type(err).__name__, request=request) from err
+
+    return trace
 
 
 class RouteTransport(httpx.BaseTransport):
@@ -200,18 +269,15 @@ class RouteTransport(httpx.BaseTransport):
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         address = self._route.direct(request)
+        request.extensions["trace"] = _prove_first(address, request)
         try:
-            response = self._http.handle_request(request)
+            return self._http.handle_request(request)
         except httpx.ConnectError:
             # Nothing was sent, so it can go to the server that replaced this one.
             if not self._route.moved(address):
                 raise
-            address = self._route.direct(request)
-            response = self._http.handle_request(request)
-        if not _is_from(response, address):
-            response.close()
-            raise _stranger(request)
-        return response
+            request.extensions["trace"] = _prove_first(self._route.direct(request), request)
+            return self._http.handle_request(request)
 
     def close(self) -> None:
         self._http.close()
@@ -224,17 +290,14 @@ class AsyncRouteTransport(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         address = self._route.direct(request)
+        request.extensions["trace"] = _prove_first_async(address, request)
         try:
-            response = await self._http.handle_async_request(request)
+            return await self._http.handle_async_request(request)
         except httpx.ConnectError:
             if not self._route.moved(address):
                 raise
-            address = self._route.direct(request)
-            response = await self._http.handle_async_request(request)
-        if not _is_from(response, address):
-            await response.aclose()
-            raise _stranger(request)
-        return response
+            request.extensions["trace"] = _prove_first_async(self._route.direct(request), request)
+            return await self._http.handle_async_request(request)
 
     async def aclose(self) -> None:
         await self._http.aclose()
