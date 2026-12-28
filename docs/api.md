@@ -648,6 +648,7 @@ calls no model.
 - `min_confidence`, `valid_at` and `scope_key` work as in recall. A fact that they hide, or that was replaced or forgotten, does not connect others either.
 - Only facts with a subject and an object connect names. Extraction from conversation stores both. The answer shows links between facts, not between decisions or lessons.
 - At most 50 facts are followed at each step. For a name that hundreds of facts share, the most certain and newest are used.
+- The whole search has 3 seconds. A question that takes longer returns `400 invalid_request`: name fewer things.
 
 ### 5.1.3 `GET /v1/recalls` and `POST /v1/feedback`
 

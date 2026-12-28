@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -16,8 +18,8 @@ const (
 	// maxNameMatches bounds the names compared word by word with the question.
 	maxNameMatches = 500
 	// walkTimeout keeps a question that matches very much from holding a connection
-	// that other users need.
-	walkTimeout = "3s"
+	// that other users need. It is for all statements of a walk together.
+	walkTimeout = 3 * time.Second
 )
 
 // walkVisible are the facts f that the caller may see at the time asked.
@@ -145,7 +147,18 @@ func (s *Store) WalkFacts(ctx context.Context, scope domain.Scope, q domain.Walk
 	}
 	var steps [][]walked
 	err := s.withTenant(ctx, scope, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT set_config('statement_timeout', $1, true)", walkTimeout); err != nil {
+		// PostgreSQL limits single statements, so each one gets the time that is left.
+		// The database ends it then, and the connection stays usable.
+		deadline := time.Now().Add(walkTimeout)
+		limitNext := func() error {
+			left := time.Until(deadline).Milliseconds()
+			if left < 1 { // zero would switch the limit off
+				return domain.ErrTooSlow
+			}
+			_, err := tx.Exec(ctx, "SELECT set_config('statement_timeout', $1, true)", strconv.FormatInt(left, 10))
+			return err
+		}
+		if err := limitNext(); err != nil {
 			return err
 		}
 		frontier, err := startNames(ctx, tx, scope, q)
@@ -158,6 +171,9 @@ func (s *Store) WalkFacts(ctx context.Context, scope domain.Scope, q domain.Walk
 		}
 		found := []string{}
 		for step := 1; step <= depth && len(frontier) > 0; step++ {
+			if err := limitNext(); err != nil {
+				return err
+			}
 			rows, err := tx.Query(ctx, walkStep, scope.TenantID, scope.UserID, frontier, found, q.ValidAt,
 				q.MinConfidence, scope.ScopeKey, domain.WalkFactsPerStep)
 			if err != nil {
