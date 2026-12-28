@@ -150,7 +150,7 @@ func RunRegistry(t *testing.T, open Factory) {
 		if err != nil {
 			t.Fatalf("put: %v", err)
 		}
-		if _, err := st.PromoteProcedure(ctx, scope, p.ID, 2, 0.8); !errors.Is(err, domain.ErrBadRegistryState) {
+		if _, err := st.PromoteProcedure(ctx, scope, p.ID, domain.PromoteGate{MinRuns: 2, MinRate: 0.8}); !errors.Is(err, domain.ErrBadRegistryState) {
 			t.Fatalf("promote without evidence = %v, want bad_registry_state", err)
 		}
 
@@ -177,7 +177,7 @@ func RunRegistry(t *testing.T, open Factory) {
 			t.Fatalf("shadow counters = %d runs at %.2f", shadow.ShadowRuns, shadow.ShadowSuccessRate)
 		}
 
-		active, err := st.PromoteProcedure(ctx, scope, p.ID, 2, 0.8)
+		active, err := st.PromoteProcedure(ctx, scope, p.ID, domain.PromoteGate{MinRuns: 2, MinRate: 0.8})
 		if err != nil {
 			t.Fatalf("promote with evidence: %v", err)
 		}
@@ -197,7 +197,7 @@ func RunRegistry(t *testing.T, open Factory) {
 		if p.Status != domain.RegistryDraft {
 			t.Fatalf("new procedure status = %q, want draft", p.Status)
 		}
-		if _, err := st.PromoteProcedure(ctx, scope, p.ID, 1, 0); !errors.Is(err, domain.ErrBadRegistryState) {
+		if _, err := st.PromoteProcedure(ctx, scope, p.ID, domain.PromoteGate{MinRuns: 1, MinRate: 0}); !errors.Is(err, domain.ErrBadRegistryState) {
 			t.Fatalf("promote draft past a 1-run gate: err = %v, want ErrBadRegistryState", err)
 		}
 		after, err := st.ProcedureByID(ctx, scope, p.ID)
@@ -217,7 +217,7 @@ func RunRegistry(t *testing.T, open Factory) {
 		if err != nil {
 			t.Fatalf("put: %v", err)
 		}
-		if _, err := st.PromoteProcedure(ctx, scope, p.ID, 0, 0); err != nil {
+		if _, err := st.PromoteProcedure(ctx, scope, p.ID, domain.PromoteGate{}); err != nil {
 			t.Fatalf("promote draft: %v", err)
 		}
 		run, err := st.StartProcedureRun(ctx, scope, domain.ProcedureRunInput{

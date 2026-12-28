@@ -26,7 +26,7 @@ func RunRegistryOwners(t *testing.T, st Store, scope, other, foreign domain.Scop
 		if err != nil {
 			t.Fatalf("put %s as %+v: %v", name, owner, err)
 		}
-		if p, err = st.PromoteProcedure(ctx, s, p.ID, 0, 0); err != nil {
+		if p, err = st.PromoteProcedure(ctx, s, p.ID, domain.PromoteGate{}); err != nil {
 			t.Fatalf("promote %s: %v", name, err)
 		}
 		return p

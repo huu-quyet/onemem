@@ -81,6 +81,11 @@ func TestGroupProcedureOverHTTP(t *testing.T) {
 	if _, err := f.db.Exec(`UPDATE procedures SET shadow_runs = 5, shadow_successes = 5, shadow_success_rate = 1 WHERE id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.db.Exec(`
+		WITH u AS (INSERT INTO users (id, tenant_id, external_ref) SELECT gen_random_uuid(), $1, 'member-'||n FROM generate_series(1, 3) n RETURNING id)
+		INSERT INTO procedure_runs (id, tenant_id, user_id, procedure_id, status) SELECT gen_random_uuid(), $1, u.id, $2, 'succeeded' FROM u`, auth.SeedTenantID, id); err != nil {
+		t.Fatal(err)
+	}
 	if status, got := registryDo(t, f.ts, http.MethodPost, "/v1/procedures/"+id+"/promote", map[string]any{"confirm": true}); status != http.StatusOK {
 		t.Fatalf("promote = %d %v", status, got)
 	}

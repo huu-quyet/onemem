@@ -112,9 +112,9 @@ type Store interface {
 	// is a cross-tenant call that returns coordinates only.
 	PendingRegistryEmbeddings(ctx context.Context, limit int) ([]domain.RegistryWorkItem, error)
 	// PromoteProcedure activates one draft or shadow version. It refuses a
-	// shadow row whose measured runs are below minRuns or whose success rate is
-	// below minRate.
-	PromoteProcedure(ctx context.Context, s domain.Scope, id string, minRuns int, minRate float64) (domain.Procedure, error)
+	// version whose evidence is below the gate; a shared one must also have worked
+	// for gate.MinUsers different users.
+	PromoteProcedure(ctx context.Context, s domain.Scope, id string, gate domain.PromoteGate) (domain.Procedure, error)
 	// DeprecateProcedure retires one procedure version in any state.
 	DeprecateProcedure(ctx context.Context, s domain.Scope, id string) (domain.Procedure, error)
 

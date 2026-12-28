@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"time"
+
+	"github.com/huu-quyet/onemem/internal/domain"
 )
 
 // Policy mirrors the onemem.json schema version 1.
@@ -41,6 +43,9 @@ type RegistryPolicy struct {
 	PromoteMinRuns *int `json:"promote_min_runs,omitempty"`
 	// PromoteMinRate is the share of successful shadow runs required.
 	PromoteMinRate *float64 `json:"promote_min_rate,omitempty"`
+	// PromoteMinUsers is the number of different users who must have run a shared
+	// procedure with success. It does not apply to a procedure of one user.
+	PromoteMinUsers *int `json:"promote_min_users,omitempty"`
 	// MaxSkills caps how many skill metadata lines are injected per turn.
 	MaxSkills *int `json:"max_skills,omitempty"`
 }
@@ -49,23 +54,28 @@ type RegistryPolicy struct {
 const (
 	DefaultPromoteMinRuns = 3
 	DefaultPromoteMinRate = 0.6
-	DefaultMaxSkills      = 2
+	// One user must not be able to carry a procedure to everybody else.
+	DefaultPromoteMinUsers = 3
+	DefaultMaxSkills       = 2
 )
 
 // PromoteGate returns the evidence floor a procedure must clear before it may
 // be activated.
-func (p Policy) PromoteGate() (minRuns int, minRate float64) {
-	minRuns, minRate = DefaultPromoteMinRuns, DefaultPromoteMinRate
+func (p Policy) PromoteGate() domain.PromoteGate {
+	gate := domain.PromoteGate{MinRuns: DefaultPromoteMinRuns, MinRate: DefaultPromoteMinRate, MinUsers: DefaultPromoteMinUsers}
 	if p.Registry == nil {
-		return minRuns, minRate
+		return gate
 	}
 	if p.Registry.PromoteMinRuns != nil {
-		minRuns = *p.Registry.PromoteMinRuns
+		gate.MinRuns = *p.Registry.PromoteMinRuns
 	}
 	if p.Registry.PromoteMinRate != nil {
-		minRate = *p.Registry.PromoteMinRate
+		gate.MinRate = *p.Registry.PromoteMinRate
 	}
-	return minRuns, minRate
+	if p.Registry.PromoteMinUsers != nil {
+		gate.MinUsers = *p.Registry.PromoteMinUsers
+	}
+	return gate
 }
 
 // SkillMetadataLimit returns how many skill metadata lines may be injected.
