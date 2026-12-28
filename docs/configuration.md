@@ -85,6 +85,7 @@ for serving. The deployment steps are in [operations.md](operations.md#3-deploy)
 | Variable | Default | Meaning |
 |---|---|---|
 | `ONEMEM_MAX_BODY_BYTES` | `8388608` (8 MiB) | Largest accepted request body. Must be at least 1024. |
+| `ONEMEM_UI` | `true` | Serves the [web interface](operations.md#36-the-web-interface) under `/ui/`, in a build that has it. |
 | `ONEMEM_RATE_LIMIT_ENABLED` | `true` | Turns the `/v1` rate limits on or off. |
 | `ONEMEM_RATE_LIMIT_IP_RPS` | `50` | Pre-authentication limit per client IP, in requests per second. |
 | `ONEMEM_RATE_LIMIT_IP_BURST` | `100` | Burst size of the per-IP limit. |

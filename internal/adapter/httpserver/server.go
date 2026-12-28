@@ -41,6 +41,7 @@ type Server struct {
 	metrics        *metrics.Metrics
 	started        time.Time
 	version        string
+	uiSessions     *uiSessions
 }
 
 // New builds the server. Dependencies are already validated by the caller.
@@ -57,6 +58,7 @@ func New(cfg config.Config, st Store, pol policy.Policy, pv string, a auth.Authe
 		compactions: newCompactionJobs(4),
 		started:     time.Now(),
 		version:     version,
+		uiSessions:  newUISessions(time.Now),
 	}
 }
 
@@ -155,6 +157,8 @@ func (s *Server) Handler() http.Handler {
 	v1 := http.NewServeMux()
 	v1.HandleFunc("POST /v1/events", s.requireScope("memory.write", s.handleEvents))
 	v1.HandleFunc("POST /v1/memories", s.requireScope("memory.write", s.handleMemories))
+	v1.HandleFunc("GET /v1/memories", s.requireScope("memory.read", s.handleListMemories))
+	v1.HandleFunc("GET /v1/overview", s.requireScope("memory.read", s.handleOverview))
 	v1.HandleFunc("POST /v1/recall", s.requireScope("memory.read", s.handleRecall))
 	v1.HandleFunc("POST /v1/explore", s.requireScope("memory.read", s.handleExplore))
 	v1.HandleFunc("GET /v1/recalls", s.requireScope("memory.read", s.handleListRecalls))
@@ -192,7 +196,12 @@ func (s *Server) Handler() http.Handler {
 
 	v1.HandleFunc("GET /v1/habits", s.requireScope("memory.read", s.handleHabits))
 	v1.HandleFunc("GET /v1/episodes", s.requireScope("memory.read", s.handleListEpisodes))
-	mux.Handle("/v1/", s.limitIP(s.authenticate(v1)))
+	api := s.limitIP(s.authenticate(v1))
+	mux.Handle("/v1/", api)
+	if s.cfg.UI {
+		mux.Handle("GET /ui", http.RedirectHandler("/ui/", http.StatusTemporaryRedirect))
+		mux.Handle("/ui/", s.uiHandler(api))
+	}
 	mux.Handle("/mcp", s.limitIP(s.authenticate(s.mcpHandler(v1))))
 	if scimEnabled(s.cfg) {
 		// SCIM bearer checks run per request, so the endpoints sit behind the

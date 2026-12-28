@@ -42,6 +42,8 @@ var specToGo = map[string]string{
 	"MemoriesRequest":           "internal/adapter/httpserver.memoriesRequest",
 	"MemoryMessage":             "internal/adapter/httpserver.memoryMessage",
 	"Entity":                    "internal/domain.Entity",
+	"StoredMemory":              "internal/adapter/httpserver.storedMemoryView",
+	"AgentActivity":             "internal/adapter/httpserver.agentView",
 	"ExploreRequest":            "internal/adapter/httpserver.exploreRequest",
 	"LinkedFact":                "internal/adapter/httpserver.linkedFactView",
 	"Habit":                     "internal/adapter/httpserver.habitView",

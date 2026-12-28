@@ -64,6 +64,8 @@ type Config struct {
 	// InstanceID is a secret of this run of the server. It answers the challenge of the
 	// program that started it, which tells the server from another one on its port.
 	InstanceID string
+	// UI serves the web interface under /ui/, in a build that has it.
+	UI bool
 
 	CacheDriver string
 	CacheDir    string
@@ -138,6 +140,7 @@ func Load(ov Overrides) (Config, error) {
 
 		RecallTraceRetention: 30 * 24 * time.Hour,
 
+		UI:                 p.boolEnv("ONEMEM_UI", true),
 		RateLimitEnabled:   p.boolEnv("ONEMEM_RATE_LIMIT_ENABLED", true),
 		RateLimitIPRPS:     p.floatEnv("ONEMEM_RATE_LIMIT_IP_RPS", 50),
 		RateLimitIPBurst:   p.intEnv("ONEMEM_RATE_LIMIT_IP_BURST", 100),

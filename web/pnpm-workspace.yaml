@@ -1,0 +1,5 @@
+# A release that was tampered with is usually found within days, so new versions wait.
+minimumReleaseAge: 4320
+permissions:
+  '@tanstack/react-router':
+    skills: false

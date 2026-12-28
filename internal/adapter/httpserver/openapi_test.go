@@ -50,7 +50,10 @@ func servedRoutes(t *testing.T) map[string]bool {
 			if err != nil || !routeLiteral.MatchString(value) {
 				return true
 			}
-			routes[value] = true
+			// The web interface is not part of the API.
+			if _, path, _ := strings.Cut(value, " "); path != "/ui" && !strings.HasPrefix(path, "/ui/") {
+				routes[value] = true
+			}
 			return true
 		})
 	}

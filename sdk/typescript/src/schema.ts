@@ -168,6 +168,35 @@ export type Entity = {
   alias?: string;
 };
 
+export type StoredMemory = {
+  id: string;
+  kind: "fact" | "decision" | "lesson" | "candidate";
+  status: string;
+  content: string;
+  subject?: string;
+  relation?: string;
+  object?: string;
+  topic?: string;
+  rationale?: string;
+  mistake?: string;
+  guard?: string;
+  /** The statement that was true before this one. */
+  replaces?: string;
+  scope_key?: string;
+  confidence: number;
+  event_ids?: string[];
+  created_at: string;
+  valid_from?: string;
+  valid_to?: string;
+};
+
+export type AgentActivity = {
+  agent_id: string;
+  sessions: number;
+  events: number;
+  last_active: string;
+};
+
 export type ExploreRequest = {
   /** Names of the people, projects or things to start from. */
   about: string;
