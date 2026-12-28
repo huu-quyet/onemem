@@ -56,12 +56,15 @@ type Worker struct {
 	// compared is set once every stored vector was found in the copy.
 	compared bool
 	inUse    bool
+	// warned holds what was already reported, so that a look every minute does not
+	// repeat it.
+	warned map[string]bool
 }
 
 // New builds the worker of one collection. namespace is the part of the name that
 // belongs to this database alone.
 func New(st Store, idx domain.VectorIndex, namespace, collection string, dim int) *Worker {
-	return &Worker{store: st, index: idx, namespace: namespace, collection: collection, dim: dim, log: slog.Default()}
+	return &Worker{store: st, index: idx, namespace: namespace, collection: collection, dim: dim, log: slog.Default(), warned: map[string]bool{}}
 }
 
 // Run copies changes until ctx ends. A failure is retried for ever, at most once a
@@ -93,7 +96,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 
-// Sync copies everything queued. Until the copy was compared with the database once,
+// Sync copies what is queued. Until the copy was compared with the database once,
 // pgvector answers: either side may have been restored from a backup.
 func (w *Worker) Sync(ctx context.Context) error {
 	if time.Since(w.seen) > lookEvery {
@@ -114,16 +117,33 @@ func (w *Worker) Sync(ctx context.Context) error {
 	return w.use(ctx)
 }
 
+// drain sends queued changes. It returns once everything that was queued when it
+// last read the queue has been sent. A row that a writer holds stays queued.
 func (w *Worker) drain(ctx context.Context) error {
-	for {
+	var last []domain.VectorChange
+	// Under steady writes the queue never empties, so a batch that is not full ends
+	// the work. The second one picks up what changed while the first was sent.
+	for short := 0; short < 2; {
 		changes, err := w.store.NextVectorChanges(ctx, batchSize)
 		if err != nil || len(changes) == 0 {
 			return err
 		}
+		if len(changes) < batchSize {
+			short++
+		} else if slices.Equal(changes, last) {
+			// Writers hold a whole batch, and the rows behind it are not sent yet.
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(pollEvery):
+			}
+		}
 		if err := w.send(ctx, changes); err != nil {
 			return err
 		}
+		last = changes
 	}
+	return nil
 }
 
 // reconcile sends what the copy lacks. Vectors without a fact cannot be named, so
@@ -219,6 +239,11 @@ func (w *Worker) prepare(ctx context.Context) error {
 		if exists, err = w.index.Exists(ctx, w.collection); err != nil {
 			return err
 		}
+		if !exists {
+			w.warnOnce("missing", "the vector index lacks the collection that the database names; building it again. "+
+				"If ONEMEM_VECTOR_URL changed, the old server still holds a copy that forgetting no longer reaches",
+				"backend", w.index.Backend(), "collection", w.collection)
+		}
 	}
 	if !exists {
 		if err := w.build(ctx); err != nil {
@@ -230,8 +255,12 @@ func (w *Worker) prepare(ctx context.Context) error {
 	}
 	for _, name := range t.Retired {
 		backend, collection, _ := strings.Cut(name, "/")
-		// Another server, or another prefix, may belong to somebody else.
+		// Another backend or name may belong to somebody else: a restored copy of a
+		// database still names the collection of the original.
 		if backend != w.index.Backend() || !strings.HasPrefix(collection, w.namespace) {
+			w.warnOnce(name, "leaving a collection that this database used before, because another server may use it. "+
+				"Forgetting no longer reaches it: delete it only if no other server uses it",
+				"backend", backend, "collection", collection)
 			continue
 		}
 		if err := w.index.Drop(ctx, collection); err != nil {
@@ -242,6 +271,14 @@ func (w *Worker) prepare(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// warnOnce reports each key once in the life of the process.
+func (w *Worker) warnOnce(key, msg string, args ...any) {
+	if !w.warned[key] {
+		w.warned[key] = true
+		w.log.Warn(msg, args...)
+	}
 }
 
 // build starts an empty copy. The database names it only once it exists, and names

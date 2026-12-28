@@ -25,13 +25,19 @@ func (s *server) startVectorIndex(ctx context.Context, instance string) error {
 	v := s.Config.Vectors
 	if !v.External() {
 		old, err := s.store.VectorTarget(ctx)
+		// Before "onemem migrate" ran there is nothing to leave, and the server has to
+		// start so that /readyz can report the old schema.
+		if postgres.IsNotMigrated(err) {
+			return nil
+		}
 		if err != nil || old.Backend == "" {
 			return err
 		}
 		if err := s.store.SetVectorTarget(ctx, "", ""); err != nil {
 			return fmt.Errorf("leave the vector index: %w", err)
 		}
-		slog.Warn("pgvector answers searches again; the external vector index still holds vectors and is no longer updated: delete it",
+		slog.Warn("pgvector answers searches again; the external collection still holds vectors and forgetting no longer reaches it: "+
+			"delete it only if no other server uses it",
 			"backend", old.Backend, "collection", old.Collection)
 		return nil
 	}
@@ -43,9 +49,9 @@ func (s *server) startVectorIndex(ctx context.Context, instance string) error {
 	if err != nil {
 		return err
 	}
-	// The instance differs between databases of one PostgreSQL server, also after a
-	// dump of one was restored as another. A copy of the whole server needs its own
-	// prefix.
+	// The instance differs between databases, also after a dump of one was restored
+	// as another or on another PostgreSQL server. A physical copy of a whole server
+	// needs its own prefix.
 	namespace := v.Prefix + "_" + strings.ReplaceAll(instance, "-", "_") + "_"
 	collection := fmt.Sprintf("%sv%d_%d", namespace, meta.Version, meta.Dim)
 	worker := vectorsync.New(s.store, idx, namespace, collection, meta.Dim)

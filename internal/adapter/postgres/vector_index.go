@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/huu-quyet/onemem/internal/domain"
 )
@@ -79,6 +80,13 @@ func readVectorTarget(ctx context.Context, db rowQuerier) (domain.VectorTarget, 
 		return t, fmt.Errorf("read the vector index state: %w", err)
 	}
 	return t, nil
+}
+
+// IsNotMigrated reports that a query failed because the schema has no such table
+// yet.
+func IsNotMigrated(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42P01"
 }
 
 // SetVectorTarget queues every stored vector for a new, empty copy. An empty
