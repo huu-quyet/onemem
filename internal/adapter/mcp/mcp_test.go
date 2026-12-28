@@ -29,6 +29,8 @@ type stubBackend struct {
 	recall     onemem.RecallResponse
 	err        error
 	feedback   onemem.FeedbackRequest
+	explored   onemem.ExploreRequest
+	linked     []onemem.LinkedFact
 	// forgetEmpty models a selector that matches nothing.
 	forgetEmpty bool
 }
@@ -58,6 +60,11 @@ func (b *stubBackend) Recall(_ context.Context, req onemem.RecallRequest) (oneme
 	defer b.mu.Unlock()
 	b.recallReqs = append(b.recallReqs, req)
 	return b.recall, nil
+}
+
+func (b *stubBackend) Explore(_ context.Context, req onemem.ExploreRequest) ([]onemem.LinkedFact, error) {
+	b.explored = req
+	return b.linked, b.err
 }
 
 func (b *stubBackend) Forget(_ context.Context, req onemem.ForgetRequest) (onemem.ForgetResult, error) {
@@ -337,7 +344,7 @@ func TestToolsAreListed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list tools: %v", err)
 	}
-	want := map[string]bool{"retain": false, "note": false, "decide": false, "recall": false, "forget": false, "feedback": false}
+	want := map[string]bool{"retain": false, "note": false, "decide": false, "recall": false, "explore": false, "forget": false, "feedback": false}
 	for _, tool := range res.Tools {
 		if _, ok := want[tool.Name]; ok {
 			want[tool.Name] = true
@@ -364,6 +371,21 @@ func TestForgetSaysWhenNothingMatched(t *testing.T) {
 	want := event.HostSessionID(testTenant, testUser, "test", "chat-1")
 	if got := be.forgets()[0].Selector.SessionID; got != want {
 		t.Fatalf("session = %q, want %q", got, want)
+	}
+}
+
+func TestExploreReturnsTheConnectedFacts(t *testing.T) {
+	be := &stubBackend{linked: []onemem.LinkedFact{{ID: "f1", Content: "Lan owns Atlas.", Step: 1, Via: "Atlas"}}}
+	session := connect(t, be, nil)
+	var out exploreOut
+	call(t, session, "explore", map[string]any{"about": " Atlas ", "depth": 3}, &out)
+	if len(out.Facts) != 1 || out.Facts[0].Via != "Atlas" || be.explored.About != "Atlas" || be.explored.Depth != 3 {
+		t.Fatalf("explore = %+v for %+v", out, be.explored)
+	}
+	be.linked = nil
+	call(t, session, "explore", map[string]any{"about": "Nobody"}, &out)
+	if out.Facts == nil || len(out.Facts) != 0 {
+		t.Fatalf("no connection must be an empty list, got %+v", out)
 	}
 }
 

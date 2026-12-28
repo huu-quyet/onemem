@@ -191,6 +191,14 @@ def test_agents_that_share_a_uuid_thread_do_not_conflict(hub):
     assert len(sessions) == 2
 
 
+def test_explore_answers_and_checks_its_input(hub):
+    assert hub.client.explore("a name that nobody stored") == []
+    for wrong in ({"about": " "}, {"about": "x", "depth": 4}, {"about": "x", "limit": 51}, {"about": "x", "scope_key": "mine"}):
+        with pytest.raises(APIError) as info:
+            hub.client.explore(**wrong)
+        assert info.value.code == "invalid_request"
+
+
 def test_a_recall_of_the_middleware_is_listed_under_the_session_of_its_turn(hub):
     pytest.importorskip("langchain")
     from langchain.agents import create_agent

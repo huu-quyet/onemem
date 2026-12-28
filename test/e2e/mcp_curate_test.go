@@ -24,7 +24,7 @@ import (
 // accepting a fact or skill) is a human action on the hub and must never be
 // reachable from a model through MCP. feedback records a verdict and changes no
 // memory and no ranking.
-var mcpTools = []string{"decide", "feedback", "forget", "note", "recall", "retain"}
+var mcpTools = []string{"decide", "explore", "feedback", "forget", "note", "recall", "retain"}
 
 // connectMCP runs the MCP tool server against a real hub URL and returns a
 // client session, the way `onemem mcp` serves a host over stdio.

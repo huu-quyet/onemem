@@ -22,6 +22,8 @@ var (
 	// forgotten or redacted after the candidate was written. Accepting it would
 	// resurrect text the user asked to erase.
 	ErrForgottenSource = errors.New("forgotten_source")
+	// ErrTooSlow reports a query that was stopped because it took too long.
+	ErrTooSlow = errors.New("the query took too long")
 	// ErrBadSelector reports a forget selector that names nothing or too much.
 	ErrBadSelector = errors.New("forget: exactly one selector is required")
 	// ErrBadCandidateState reports a status transition the lifecycle does not

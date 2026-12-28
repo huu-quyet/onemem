@@ -103,6 +103,7 @@ await asyncio.to_thread(writer.close)                      # at shutdown
 - The writer sends in order from one thread, keeps a write through an outage of up to
   ten minutes (`retry_for`) without storing a message twice, and drops new writes when 1000 are waiting
   (`writer.dropped`, `writer.failed`). `close` drops what it cannot send in time.
+- `await hub.explore("Atlas", depth=3)` follows the connections between facts from a name.
 - `await hub.habits(kind="collaborator")` returns how many turns used each entity,
   to order your own candidates.
 - `await hub.feedback(memory.trace_id, "outdated", item_ids=[item.id])` says whether a

@@ -119,6 +119,7 @@ Claude Code can then call these tools:
 | `note` | Stores one lasting fact |
 | `decide` | Proposes a decision, which is accepted only when you confirm |
 | `forget` | Previews what would be erased, and erases only after you confirm |
+| `explore` | Follows connections from a name through several facts |
 | `feedback` | Says whether a recall helped |
 
 The embedded identity has the scopes for `note`, `decide` and `forget`. A token

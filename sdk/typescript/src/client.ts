@@ -5,10 +5,12 @@ import type {
   CompactionJob,
   CompactionJobAccepted,
   Event,
+  ExploreRequest,
   FeedbackRequest,
   ForgetRequest,
   ForgetResponse,
   Habit,
+  LinkedFact,
   MemoriesReceipt,
   MemoriesRequest,
   ProfileResponse,
@@ -164,6 +166,11 @@ export class OneMem {
       if (error instanceof OneMemError && error.code === "profile_not_found") return undefined;
       throw error;
     }
+  }
+
+  /** Follows the connections between facts from the names in `about`, nearest first. */
+  async explore(input: ExploreRequest, options?: CallOptions): Promise<LinkedFact[]> {
+    return (await this.#post<{ facts: LinkedFact[] }>("/v1/explore", input, options)).facts;
   }
 
   /** Counts the turns that used each entity, most used first within each kind. */

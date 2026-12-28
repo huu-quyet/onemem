@@ -178,6 +178,13 @@ test("query parameters are encoded and empty ones left out", async (t) => {
   assert.equal(seen[1]?.url, "/v1/sessions/a%2Fb/events?after_seq=0");
 });
 
+test("explore posts the names and returns the facts", async (t) => {
+  const { url, seen } = await stub(t, { body: { facts: [{ id: "f1", step: 1 }], request_id: "r" } });
+  const facts = await new OneMem({ baseUrl: url }).explore({ about: "Atlas", depth: 3 });
+  assert.equal(facts[0]?.id, "f1");
+  assert.equal(seen[0]?.url, "/v1/explore");
+});
+
 test("a timeout and a dead hub are hub_unreachable; a cancel is the caller's own reason", async (t) => {
   const server = createServer(() => {}); // Never answers.
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

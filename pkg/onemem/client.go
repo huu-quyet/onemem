@@ -250,6 +250,17 @@ func (c *Client) Profile(ctx context.Context, agentID string) (Profile, error) {
 	return out.Profile, nil
 }
 
+// Explore returns the facts connected to the names in req.About, the nearest first.
+func (c *Client) Explore(ctx context.Context, req ExploreRequest) ([]LinkedFact, error) {
+	var out struct {
+		Facts []LinkedFact `json:"facts"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/v1/explore", req, &out, nil); err != nil {
+		return nil, err
+	}
+	return out.Facts, nil
+}
+
 // Habits returns how many turns the calling user worked with each entity, most
 // used first within each kind.
 func (c *Client) Habits(ctx context.Context, q HabitQuery) ([]Habit, error) {

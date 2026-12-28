@@ -35,6 +35,7 @@ their types are generated from `api/openapi.yaml`.
 | `forget` | Forgets by event, fact, session, query or date |
 | `compact` | Shortens one session. With a `job_id` in the answer it still runs in the background |
 | `compactionJob` | Reads such a job; poll until `status` is `done` or `failed` |
+| `explore` | Follows the connections between facts from a name |
 | `profile`, `habits` | Reads the user's profile and what they use most |
 | `sessions`, `runs`, `events` | Reads the journal, one page per call |
 

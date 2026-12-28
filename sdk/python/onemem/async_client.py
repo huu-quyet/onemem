@@ -67,6 +67,7 @@ class AsyncClient(BaseClient):
     compact = _operation(_calls.compact)
     compaction_job = _operation(_calls.compaction_job)
     profile = _operation(_calls.profile)
+    explore = _operation(_calls.explore)
     habits = _operation(_calls.habits)
     feedback = _operation(_calls.feedback)
 
