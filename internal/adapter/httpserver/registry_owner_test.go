@@ -46,15 +46,37 @@ func TestSharedProcedureOverHTTP(t *testing.T) {
 		t.Errorf("owner = %v, want tenant", proc["owner"])
 	}
 
-	// The promotion gate counts measured runs, here a colleague's.
-	as(colleague)
-	for range 3 {
+	// The promotion gate counts measured runs, here a colleague's. One colleague is not
+	// enough evidence for everybody.
+	run := func(user, status string) {
+		t.Helper()
+		as(user)
 		_, started := registryDo(t, f.ts, http.MethodPost, "/v1/procedure_runs", map[string]any{"procedure_id": id})
 		run := started["run"].(map[string]any)["id"].(string)
-		if code, got := registryDo(t, f.ts, http.MethodPost, "/v1/procedure_runs/"+run+"/finish", map[string]any{"status": "succeeded"}); code != http.StatusOK {
+		if code, got := registryDo(t, f.ts, http.MethodPost, "/v1/procedure_runs/"+run+"/finish", map[string]any{"status": status}); code != http.StatusOK {
 			t.Fatalf("finish run = %d %v", code, got)
 		}
 	}
+	for range 5 {
+		run(colleague, "succeeded")
+	}
+	refused := func(when string) {
+		t.Helper()
+		as(auth.SeedUserID, scopeShare)
+		if code, got := registryDo(t, f.ts, http.MethodPost, "/v1/procedures/"+id+"/promote", map[string]any{"confirm": true}); code != http.StatusConflict {
+			t.Errorf("promoting %s = %d %v, want 409", when, code, got)
+		}
+	}
+	refused("after the runs of one user")
+	run(auth.SeedUserID, "succeeded")
+	third := uuid.Must(uuid.NewV7()).String()
+	if _, err := f.db.Exec(`INSERT INTO users (id, tenant_id, external_ref) VALUES ($1, $2, 'third')`, third, auth.SeedTenantID); err != nil {
+		t.Fatal(err)
+	}
+	run(third, "failed")
+	refused("when it failed for the third user")
+	run(third, "succeeded")
+	as(colleague)
 	if code, _ := registryDo(t, f.ts, http.MethodPost, "/v1/procedures/"+id+"/promote", map[string]any{"confirm": true}); code != http.StatusForbidden {
 		t.Errorf("promoting without memory.share = %d, want 403", code)
 	}

@@ -1054,7 +1054,9 @@ paths:
         Activates one version after checking the shadow evidence: the version
         must have at least `registry.promote_min_runs` finished runs at
         `registry.promote_min_rate` success, and the body must carry
-        `confirm: true`. Only a `shadow` version can record runs, so a `draft`
+        `confirm: true`. A version shared with an agent, a group or the tenant
+        must also have succeeded for `registry.promote_min_users` different
+        users, 3 by default. Only a `shadow` version can record runs, so a `draft`
         is activated only when the gate is zero. Nothing in the event pipeline
         can activate a procedure. Requires the `memory.curate` scope.
       parameters:

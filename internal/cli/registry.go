@@ -463,6 +463,7 @@ func newProcedurePromoteCmd() *cobra.Command {
 		Short: "Activate one procedure version once its shadow evidence clears the gate",
 		Long: "Activate one procedure version. It must have at least\n" +
 			"registry.promote_min_runs finished runs at registry.promote_min_rate success.\n" +
+			"One shared with others also needs success from registry.promote_min_users users.\n" +
 			"Only a shadow version can run, so a draft passes only when the gate is zero.\n" +
 			"Promotion changes what every agent runs, so it refuses to run without --yes.",
 		Args: cobra.ExactArgs(1),
@@ -478,7 +479,6 @@ func newProcedurePromoteCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			minRuns, minRate := pol.PromoteGate()
 			ctx := cmd.Context()
 			st, closeFn, err := newRegistryStore(ctx, cfg)
 			if err != nil {
@@ -489,7 +489,7 @@ func newProcedurePromoteCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			row, err := st.PromoteProcedure(ctx, scope, args[0], minRuns, minRate)
+			row, err := st.PromoteProcedure(ctx, scope, args[0], pol.PromoteGate())
 			if err != nil {
 				return err
 			}

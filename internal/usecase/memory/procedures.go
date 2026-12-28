@@ -37,12 +37,6 @@ func (r Registry) selectProcedure(ctx context.Context, scope domain.Scope, text 
 	}, hits[0].Score, nil
 }
 
-// PromoteGate is the evidence floor a procedure must clear before activation.
-type PromoteGate struct {
-	MinRuns int
-	MinRate float64
-}
-
 // PromoteSkill activates one skill version. Skills carry no run ledger, so the
 // gate is the explicit confirmation alone.
 func (r Registry) PromoteSkill(ctx context.Context, scope domain.Scope, id string, confirmed bool) (domain.Skill, error) {
@@ -55,11 +49,11 @@ func (r Registry) PromoteSkill(ctx context.Context, scope domain.Scope, id strin
 // PromoteProcedure activates one procedure version once it has recorded enough
 // shadow evidence. The confirmation flag is mandatory: nothing promotes a
 // procedure without a human or CLI explicitly asking for it.
-func (r Registry) PromoteProcedure(ctx context.Context, scope domain.Scope, id string, gate PromoteGate, confirmed bool) (domain.Procedure, error) {
+func (r Registry) PromoteProcedure(ctx context.Context, scope domain.Scope, id string, gate domain.PromoteGate, confirmed bool) (domain.Procedure, error) {
 	if !confirmed {
 		return domain.Procedure{}, ErrConfirmationRequired
 	}
-	return r.Store.PromoteProcedure(ctx, scope, id, gate.MinRuns, gate.MinRate)
+	return r.Store.PromoteProcedure(ctx, scope, id, gate)
 }
 
 // DeprecateSkill retires one skill version.

@@ -207,3 +207,11 @@ func ScoreText(body, query string) float64 {
 	}
 	return float64(hits) / float64(len(terms))
 }
+
+// PromoteGate is the evidence a procedure must show before it becomes active.
+type PromoteGate struct {
+	MinRuns int
+	MinRate float64
+	// MinUsers counts the users it worked for. It applies to shared procedures only.
+	MinUsers int
+}

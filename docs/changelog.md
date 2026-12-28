@@ -14,7 +14,7 @@ The first release of OneMem.
 - Qdrant or Milvus can hold a copy of the fact vectors and answer vector search. PostgreSQL still decides what a caller may see. See [operations.md](operations.md#75-vector-index-in-qdrant-or-milvus).
 - Facts are extracted from conversation in the background. Extracted facts wait for review unless the policy turns on automatic acceptance.
 - Notes, lessons and decisions can be stored, and decisions can be proposed and then accepted. Accepted decisions are returned by recall.
-- Skills and procedures are stored as versions that belong to a user, an agent, a group or the tenant.
+- Skills and procedures are stored as versions that belong to a user, an agent, a group or the tenant. A shared procedure becomes active only after it has worked for three different users.
 - Forgetting erases the selected memory and what was written from it, including the user's own skills and procedures that cite it. Shared skills and procedures are kept. A retention purge clears rows marked `short` after their window. Rows marked `legal_hold` are never cleared.
 - Recall traces and feedback are kept for 30 days by default. Feedback is evidence for later tuning and does not change ranking by itself.
 

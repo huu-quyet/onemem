@@ -32,7 +32,7 @@ type RegistryStore interface {
 	PromoteSkill(ctx context.Context, s domain.Scope, id string) (domain.Skill, error)
 	DeprecateSkill(ctx context.Context, s domain.Scope, id string) (domain.Skill, error)
 	SearchProcedures(ctx context.Context, s domain.Scope, q domain.RegistryQuery, text string, vec []float32) ([]domain.ProcedureHit, error)
-	PromoteProcedure(ctx context.Context, s domain.Scope, id string, minRuns int, minRate float64) (domain.Procedure, error)
+	PromoteProcedure(ctx context.Context, s domain.Scope, id string, gate domain.PromoteGate) (domain.Procedure, error)
 	DeprecateProcedure(ctx context.Context, s domain.Scope, id string) (domain.Procedure, error)
 }
 

@@ -543,18 +543,19 @@ func (s *Store) SetProcedureEmbedding(ctx context.Context, scope domain.Scope, i
 }
 
 // PromoteProcedure activates one draft or shadow version. Either must show at
-// least minRuns measured runs and a success rate of at least minRate; only a
-// shadow version can accrue runs, so a draft passes only a zero gate.
-func (s *Store) PromoteProcedure(ctx context.Context, scope domain.Scope, id string, minRuns int, minRate float64) (domain.Procedure, error) {
-	return s.transitionProcedure(ctx, scope, id, domain.RegistryActive, minRuns, minRate)
+// least gate.MinRuns measured runs at gate.MinRate success, and a shared one success
+// from gate.MinUsers users. Only a shadow version can accrue runs, so a draft passes
+// only a zero gate.
+func (s *Store) PromoteProcedure(ctx context.Context, scope domain.Scope, id string, gate domain.PromoteGate) (domain.Procedure, error) {
+	return s.transitionProcedure(ctx, scope, id, domain.RegistryActive, gate)
 }
 
 // DeprecateProcedure retires one procedure version.
 func (s *Store) DeprecateProcedure(ctx context.Context, scope domain.Scope, id string) (domain.Procedure, error) {
-	return s.transitionProcedure(ctx, scope, id, domain.RegistryDeprecated, 0, 0)
+	return s.transitionProcedure(ctx, scope, id, domain.RegistryDeprecated, domain.PromoteGate{})
 }
 
-func (s *Store) transitionProcedure(ctx context.Context, scope domain.Scope, id, target string, minRuns int, minRate float64) (domain.Procedure, error) {
+func (s *Store) transitionProcedure(ctx context.Context, scope domain.Scope, id, target string, gate domain.PromoteGate) (domain.Procedure, error) {
 	var out domain.Procedure
 	err := s.withTenant(ctx, scope, func(tx pgx.Tx) error {
 		var (
@@ -589,9 +590,22 @@ func (s *Store) transitionProcedure(ctx context.Context, scope domain.Scope, id,
 			// The gate applies to drafts too: a draft cannot start runs, so it
 			// carries no evidence and must pass through shadow unless the
 			// policy sets the gate to zero.
-			if runs < minRuns || rate < minRate {
+			if runs < gate.MinRuns || rate < gate.MinRate {
 				return fmt.Errorf("%w: %s evidence %d runs at %.2f is below the gate of %d runs at %.2f; run it in shadow first",
-					domain.ErrBadRegistryState, status, runs, rate, minRuns, minRate)
+					domain.ErrBadRegistryState, status, runs, rate, gate.MinRuns, gate.MinRate)
+			}
+			if owner.owner().Shared() && gate.MinUsers > 0 {
+				var users int
+				if err := tx.QueryRow(ctx, `
+					SELECT count(DISTINCT user_id) FROM onemem.procedure_runs
+					 WHERE tenant_id = $1 AND procedure_id = $2 AND status = 'succeeded'`,
+					scope.TenantID, id).Scan(&users); err != nil {
+					return err
+				}
+				if users < gate.MinUsers {
+					return fmt.Errorf("%w: it worked for %d users and a shared procedure needs %d",
+						domain.ErrBadRegistryState, users, gate.MinUsers)
+				}
 			}
 			if _, err := tx.Exec(ctx, `
 				UPDATE onemem.procedures SET status = 'deprecated'

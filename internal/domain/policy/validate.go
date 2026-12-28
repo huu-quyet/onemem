@@ -132,6 +132,9 @@ func Validate(p Policy) error {
 		if r.PromoteMinRuns != nil && (*r.PromoteMinRuns < 0 || *r.PromoteMinRuns > 100) {
 			return fieldErr("registry.promote_min_runs", "must be between 0 and 100, got %d", *r.PromoteMinRuns)
 		}
+		if r.PromoteMinUsers != nil && (*r.PromoteMinUsers < 0 || *r.PromoteMinUsers > 100) {
+			return fieldErr("registry.promote_min_users", "must be between 0 and 100, got %d", *r.PromoteMinUsers)
+		}
 		if r.PromoteMinRate != nil && (*r.PromoteMinRate < 0 || *r.PromoteMinRate > 1) {
 			return fieldErr("registry.promote_min_rate", "must be between 0 and 1")
 		}

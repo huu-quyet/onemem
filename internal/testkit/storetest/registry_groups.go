@@ -42,7 +42,7 @@ func RunRegistryGroups(t *testing.T, st Store, member, colleague, foreign domain
 		if err != nil {
 			t.Fatalf("put %s as %+v: %v", name, owner, err)
 		}
-		if p, err = st.PromoteProcedure(ctx, sharing(s), p.ID, 0, 0); err != nil {
+		if p, err = st.PromoteProcedure(ctx, sharing(s), p.ID, domain.PromoteGate{}); err != nil {
 			t.Fatalf("promote %s: %v", name, err)
 		}
 		return p

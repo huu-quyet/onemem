@@ -248,10 +248,7 @@ func (s *Server) promoteOrRetireProcedure(w http.ResponseWriter, r *http.Request
 	var proc domain.Procedure
 	if promote {
 		pol := s.policies.ForScope(r.Context(), p.TenantID, "").Policy
-		minRuns, minRate := pol.PromoteGate()
-		proc, err = registry.PromoteProcedure(r.Context(), scope, id, memory.PromoteGate{
-			MinRuns: minRuns, MinRate: minRate,
-		}, body.Confirm)
+		proc, err = registry.PromoteProcedure(r.Context(), scope, id, pol.PromoteGate(), body.Confirm)
 	} else {
 		proc, err = registry.DeprecateProcedure(r.Context(), scope, id)
 	}

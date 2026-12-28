@@ -773,7 +773,7 @@ configuration and the cache.
 
 The registry endpoints hold reusable instructions and records of how they were used:
 
-- `/v1/skills` and `/v1/procedures` store versions of a skill or procedure, owned by a user, an agent, a group or the tenant. A new version starts as a draft or shadow version. Making it active needs `memory.curate` and an explicit confirmation.
+- `/v1/skills` and `/v1/procedures` store versions of a skill or procedure, owned by a user, an agent, a group or the tenant. A new version starts as a draft or shadow version. Making it active needs `memory.curate` and an explicit confirmation. A procedure also needs successful runs, and a shared one needs them from three different users. The policy settings `registry.promote_min_runs`, `registry.promote_min_rate` and `registry.promote_min_users` change these limits.
 - `/v1/procedure_runs` records a run of a procedure, and its outcome.
 - `/v1/episodes` lists task windows built from the journal. Each one names the events it came from.
 
