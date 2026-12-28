@@ -21,6 +21,9 @@ func (s *Store) IndexMeta(ctx context.Context) (domain.IndexMeta, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.IndexMeta{}, domain.ErrNotFound
 	}
+	if x := s.external.Load(); x != nil {
+		m.Backend = x.index.Backend()
+	}
 	return m, err
 }
 

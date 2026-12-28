@@ -95,7 +95,7 @@ func TestDoctorVersionGap(t *testing.T) {
 	db := testpg.SQL(t, cfg.DBURL)
 	// Keep max(version) equal to the latest while an earlier version is gone, so
 	// only a contiguous check can catch the gap.
-	if _, err := db.Exec(`UPDATE schema_migrations SET version = version + 1`); err != nil {
+	if _, err := db.Exec(`DELETE FROM schema_migrations WHERE version = 1`); err != nil {
 		t.Fatal(err)
 	}
 	rep := doctor.Run(context.Background(), cfg)

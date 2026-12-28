@@ -78,6 +78,8 @@ type Input struct {
 	Facts       []Fact
 	UserMessage string
 	Policy      policy.Policy
+	// Location is the time zone memory dates are given in; nil means UTC.
+	Location *time.Location
 }
 
 // Block is one assembled block. Empty blocks keep their position.
@@ -138,13 +140,17 @@ func BuildFromCold(cold []Block, in Input) Result {
 	}
 
 	summaryText := truncate(in.Summary, caps("summary", 15))
-	factsText := renderFacts(in.Facts, caps("facts", 10), in.Policy.Retrieval.TopK)
-
 	used := tokens.Estimate(in.System) + tokens.Estimate(in.UserMessage) +
 		tokens.Estimate(skillsText) + tokens.Estimate(procText) +
-		tokens.Estimate(profileText) + tokens.Estimate(summaryText) +
-		tokens.Estimate(factsText)
-	historyText := renderHistory(in.History, maxTokens-used)
+		tokens.Estimate(profileText) + tokens.Estimate(summaryText)
+	factsCap := caps("facts", 10)
+	if len(in.History) == 0 {
+		// History takes what the other blocks leave. Without one, that room is
+		// the memories': recall never sends a history.
+		factsCap = max(factsCap, maxTokens-used)
+	}
+	factsText := renderFacts(in.Facts, factsCap, in.Policy.Retrieval.TopK, in.Location)
+	historyText := renderHistory(in.History, maxTokens-used-tokens.Estimate(factsText))
 
 	contents := map[BlockID]string{
 		BlockSystem:     in.System,
@@ -236,7 +242,7 @@ func renderProcedure(p *Procedure, cap int) string {
 	return b.String()
 }
 
-func renderFacts(facts []Fact, cap, topK int) string {
+func renderFacts(facts []Fact, cap, topK int, loc *time.Location) string {
 	var b strings.Builder
 	limit := topK
 	if limit <= 0 {
@@ -247,7 +253,7 @@ func renderFacts(facts []Fact, cap, topK int) string {
 		if kept >= limit {
 			break
 		}
-		item := MemoryBlock(f.Kind, f.ID, f.Provenance, f.Content)
+		item := MemoryBlock(f.Kind, f.ID, f.Provenance, f.Content, dayIn(f.ValidFrom, loc))
 		if tokens.Estimate(b.String())+tokens.Estimate(item) > cap {
 			// One long fact must not keep the shorter ones after it out.
 			continue

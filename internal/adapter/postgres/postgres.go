@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -21,6 +22,8 @@ import (
 type Store struct {
 	pool    *pgxpool.Pool
 	keyring *crypto.Keyring
+	// external is the vector copy in use; nil means pgvector.
+	external atomic.Pointer[externalIndex]
 }
 
 // EnableEncryption seals non-indexed blobs (event extra) with the given

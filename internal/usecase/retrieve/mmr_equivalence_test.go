@@ -26,6 +26,7 @@ func naiveMMR(cands []Candidate, k int, lambda float64) []Candidate {
 		}
 		return jaccard(a.Content, b.Content)
 	}
+	rel := relevances(cands)
 	selected := make([]Candidate, 0, k)
 	taken := make([]bool, len(cands))
 	for len(selected) < k {
@@ -40,7 +41,7 @@ func naiveMMR(cands []Candidate, k int, lambda float64) []Candidate {
 					penalty = s
 				}
 			}
-			score := lambda*relevance(cands[i]) - (1-lambda)*penalty
+			score := lambda*rel[i] - (1-lambda)*penalty
 			if score > bestScore {
 				best, bestScore = i, score
 			}

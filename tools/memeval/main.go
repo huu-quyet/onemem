@@ -29,6 +29,14 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "compare":
+			return runCompare(args[1:], stdout, stderr)
+		case "qa":
+			return runQA(args[1:], stdout, stderr)
+		}
+	}
 	fs := flag.NewFlagSet("memeval", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataset := fs.String("dataset", strings.Join(DefaultSets, ","), "comma-separated dataset names or paths")
@@ -54,7 +62,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	extractRun := fs.Bool("extract", false, "run the extraction pipeline with the LLM (ONEMEM_LLM_*) after ingest; note events are not ingested")
 	calibrate := fs.Bool("judge-calibration", true, "with -judge model, grade constructed texts of known grade first and print the judge's accuracy next to every judged metric")
 	cassettePath := fs.String("cassette", "", "JSON-lines file of model answers: record writes it, replay answers from it without model servers")
-	cassetteMode := fs.String("cassette-mode", "", "record or replay (requires -cassette)")
+	cassetteMode := fs.String("cassette-mode", "", "record, resume (continue an interrupted record) or replay; requires -cassette")
 	extractAccept := fs.Float64("extract-accept", consolidate.DefaultRules().MinConfidence, "auto-accept confidence floor for -extract")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -117,8 +125,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		if models, err = loadEvalModels(need, config.LoadModels); err != nil {
 			return err
 		}
-		if *cassetteMode == cassetteRecord {
-			cas, err := openCassette(*cassettePath, cassetteRecord)
+		if *cassetteMode == cassetteRecord || *cassetteMode == cassetteResume {
+			cas, err := openCassette(*cassettePath, *cassetteMode)
 			if err != nil {
 				return err
 			}
@@ -233,6 +241,7 @@ func printSummary(w io.Writer, report *Report) {
 		report.Backend, report.Arch, report.PolicyHash, report.Seed, report.Repeats, report.Source)
 	if report.Metrics.M1 != nil {
 		fmt.Fprintf(w, "M1 Recall@10: %.1f%% (spread %.1f pp over %d runs)\n", report.Metrics.M1.Mean*100, report.Metrics.M1.SpreadPP, report.Repeats)
+		fmt.Fprintf(w, "  95%% interval %s\n", *report.Metrics.M1CI)
 	}
 	if report.Metrics.M3 != nil {
 		fmt.Fprintf(w, "M3 token ratio: %.1f%% of full context (spread %.1f pp)\n",

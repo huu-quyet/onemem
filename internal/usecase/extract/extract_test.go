@@ -442,7 +442,7 @@ func TestPromptKeepsContentAsData(t *testing.T) {
 	w := Window{Turns: []Turn{
 		turn("ev-1", "user", "turn", injection, time.Now()),
 	}}
-	prompt, err := RenderWindow(w, nil)
+	prompt, err := RenderWindow(w, nil, nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -536,13 +536,34 @@ func TestSourceTurnsMapToTheCitedEvents(t *testing.T) {
 	}
 }
 
+func TestRenderWindowDatesEveryTurn(t *testing.T) {
+	w := Window{Turns: []Turn{
+		{EventID: "e1", Role: "user", Content: "we ship tomorrow", Ts: time.Date(2024, 3, 1, 23, 0, 0, 0, time.UTC)},
+		{EventID: "e2", Role: "user", Content: "no clock on this one"},
+	}}
+	for day, loc := range map[string]*time.Location{"2024-03-01 Friday": nil, "2024-03-02 Saturday": time.FixedZone("ICT", 7*3600)} {
+		prompt, err := RenderWindow(w, nil, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(prompt, `{"i":0,"date":"`+day+`","role":"user","text":"we ship tomorrow"}`) ||
+			!strings.Contains(prompt, `{"i":1,"role":"user","text":"no clock on this one"}`) {
+			t.Fatalf("in %v: prompt = %s", loc, prompt)
+		}
+	}
+	utc, hanoi := New(Config{}), New(Config{Location: time.FixedZone("ICT", 7*3600)})
+	if utc.CacheVersion() == hanoi.CacheVersion() {
+		t.Fatal("two time zones share one cached extraction")
+	}
+}
+
 func TestRenderWindowNumbersOnlyTheTurnsItSends(t *testing.T) {
 	long := strings.Repeat("x", maxTurnRunes)
 	var turns []Turn
 	for i := 0; i < 9; i++ {
 		turns = append(turns, turn(fmt.Sprintf("ev-%d", i), "user", "turn", long, time.Now()))
 	}
-	r, err := renderWindow(Window{Turns: turns}, nil)
+	r, err := renderWindow(Window{Turns: turns}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -576,8 +597,8 @@ func TestRenderWindowNumbersOnlyTheTurnsItSends(t *testing.T) {
 // the model never sees. The version moves with the contract so cached v1
 // results are not reused.
 func TestPromptAsksForTheTurnNumbersItSends(t *testing.T) {
-	if PromptVersion != "extract-v3" {
-		t.Fatalf("PromptVersion = %q, want extract-v3", PromptVersion)
+	if PromptVersion != "extract-v4" {
+		t.Fatalf("PromptVersion = %q, want extract-v4", PromptVersion)
 	}
 	if !strings.Contains(systemPrompt, `"evidence"`) {
 		t.Fatal("system prompt must ask for a verbatim evidence quote")

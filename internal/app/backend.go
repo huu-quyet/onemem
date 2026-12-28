@@ -30,6 +30,9 @@ func openBackend(ctx context.Context, cfg config.Config) (*postgres.Store, auth.
 func newAuthenticator(ctx context.Context, cfg config.Config, st *postgres.Store) (auth.Authenticator, error) {
 	switch cfg.AuthMode {
 	case config.ModeEmbedded:
+		if cfg.EmbeddedToken != "" {
+			return auth.EmbeddedService(ctx, st, cfg.TenantSlug, cfg.EmbeddedToken)
+		}
 		return auth.Embedded(ctx, st, cfg.TenantSlug, cfg.UserExternalRef)
 	case config.ModeFederated:
 		jwks, err := auth.NewJWKS(cfg.JWKSURL)

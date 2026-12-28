@@ -83,6 +83,8 @@ class BackgroundWriter:
         if messages is None:
             messages = [{"role": "user", "content": content}]
         batch = [{**m, "id": m.get("id") or uuid.uuid4().hex} for m in messages]
+        if user is None and self._client._needs_user and not self._client._user:
+            raise ValueError("onemem: this client serves several users; pass user=")
         client = self._client if user is None else self._client.for_user(user)
         return self._submit(lambda: client.retain(messages=batch, **kwargs))
 

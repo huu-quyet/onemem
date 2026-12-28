@@ -177,7 +177,7 @@ func checkPostgres(ctx context.Context, cfg config.Config, opts Options) []Check
 		  FROM pg_class c
 		  JOIN pg_namespace n ON n.oid = c.relnamespace
 		 WHERE n.nspname = 'onemem' AND c.relkind = 'r'
-		   AND c.relname NOT IN ('schema_migrations','index_meta','tenant_links','user_links','api_tokens')`).Scan(&missingRLS, &forcedRLS)
+		   AND c.relname NOT IN ('schema_migrations','index_meta','vector_index_state','tenant_links','user_links','api_tokens')`).Scan(&missingRLS, &forcedRLS)
 	if err != nil {
 		add("rls", StatusFail, err.Error())
 	} else if missingRLS != 0 {
@@ -242,6 +242,10 @@ func checkPostgres(ctx context.Context, cfg config.Config, opts Options) []Check
 				add("vector", StatusOK, fmt.Sprintf("dim=%d metric=cosine index_version=%d", dim, version))
 			}
 		}
+	}
+
+	if c, ok := vectorCopyCheck(ctx, conn, cfg.DBURL, cfg.Vectors); ok {
+		add(c.Name, c.Status, c.Detail)
 	}
 
 	// The process plane may point at a model whose width differs from the

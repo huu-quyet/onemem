@@ -201,7 +201,6 @@ def test_for_user_refuses_a_session_name_it_cannot_map(hub):
         lambda: client.remember([turn("thread-1", "user", "hi").to_dict()]),
         lambda: client.remember([fork]),
         lambda: client.remember([fork.to_dict()]),
-        lambda: client.recall("q", session_id="thread-1"),
         lambda: client.asyncio().session_id("thread-1"),
     ):
         with pytest.raises(ValueError, match="acting for a user"):
@@ -210,6 +209,9 @@ def test_for_user_refuses_a_session_name_it_cannot_map(hub):
     client.recall("q", session_id=SESSION)
     client.retain("hi", session_id="thread-1")  # the hub maps it for the right user
     assert hub.calls("/v1/memories")[0].body["session_id"] == "thread-1"
+    client.recall("q", session_id="thread-1")  # and on recall, under the same agent id
+    scope = hub.calls("/v1/recall")[-1].body["scope"]
+    assert scope == {"session_id": "thread-1", "agent_id": client.identity.agent_id}
 
 
 # -- compaction --------------------------------------------------------------

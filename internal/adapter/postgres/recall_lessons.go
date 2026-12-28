@@ -32,7 +32,7 @@ func (s *Store) RecallLessons(ctx context.Context, scope domain.Scope, q domain.
 			   AND search_tsv @@ to_tsquery('simple', $4)
 			   AND confidence >= $5
 			   AND ($6::timestamptz IS NULL OR created_at <= $6)
-			 ORDER BY score DESC, created_at DESC
+			 ORDER BY score DESC, created_at DESC, statement, id
 			 LIMIT $7`, scope.TenantID, scope.UserID, scope.ScopeKey, fts.PGQuery(terms, q.Any),
 			q.MinConfidence, q.ValidAt, min(limit, 100))
 		if err != nil {

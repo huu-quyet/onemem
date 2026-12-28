@@ -6,7 +6,9 @@ import (
 	"errors"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/huu-quyet/onemem/internal/domain"
@@ -14,6 +16,7 @@ import (
 	"github.com/huu-quyet/onemem/internal/domain/policy"
 	"github.com/huu-quyet/onemem/internal/domain/tokens"
 	"github.com/huu-quyet/onemem/internal/usecase/assemble"
+	"github.com/huu-quyet/onemem/internal/usecase/retrieve"
 )
 
 // Caches are the layers recall reuses between requests. Each is optional.
@@ -55,6 +58,15 @@ type fusedItems struct {
 	transient bool
 }
 
+// searchMemo is what one request has already paid for one query. Every ranking
+// of that query shares it, so the models are called once.
+type searchMemo struct {
+	rewrite    sync.Once
+	text, code string
+	// found is nil until retrieval has run.
+	found *retrieve.Found
+}
+
 // layer names the cache that answered; empty means retrieval ran.
 type layer string
 
@@ -94,12 +106,33 @@ func (s *Service) observeHit(from layer) {
 // items returns the fused items, from C6 or C3 when the hot epoch still
 // matches. C6 is read first because it outlives C3. Both are keyed on the query
 // the caller sent, so a hit never pays for a rewrite.
+//
+// The first answer does not depend on the session, so sessions share it. When it
+// spends places on turns the caller's history already carries, it is ranked
+// again with those turns last, for this session alone.
 func (s *Service) items(ctx context.Context, snap snapshot, p plan) (fusedItems, layer, error) {
+	got, from, err := s.itemsFor(ctx, snap, p)
+	session := snap.scope.SessionID
+	if err != nil || session == "" || !slices.ContainsFunc(got.Items, func(it Item) bool { return it.SessionID == session }) {
+		return got, from, err
+	}
+	p.query.CurrentSession = session
+	p.filters += ";s=" + session
+	return s.itemsFor(ctx, snap, p)
+}
+
+func (s *Service) itemsFor(ctx context.Context, snap snapshot, p plan) (fusedItems, layer, error) {
 	scope := snap.scope
 	hash, filters := queryHash(p.query.Text), p.filters
 	if p.query.Journal() {
 		// A new turn moves no epoch, yet it can be the answer.
 		filters += ";j=" + strconv.FormatInt(snap.journal, 10)
+	}
+	_, named := retrieve.ParseTimeRange(p.query.Text, s.localNow())
+	if p.query.ValidAt == nil && (named || s.rewrites(snap.policy.Policy)) {
+		// "yesterday" is another day tomorrow, and in another time zone. A
+		// rewrite can name a day that the question did not.
+		filters += ";d=" + s.localNow().Format("2006-01-02Z07:00")
 	}
 	key := domain.RetrievalCacheKey(scope, hash, snap.indexVersion, filters, snap.policy.Version)
 	semanticKey := domain.SemanticCacheKey(scope, hash, snap.indexVersion, filters, snap.policy.Version)
@@ -141,6 +174,20 @@ func (s *Service) items(ctx context.Context, snap snapshot, p plan) (fusedItems,
 	}
 	storeItems(ctx, long, semanticKey, snap.epochHot, got)
 	return got, "", nil
+}
+
+// rewrites reports whether the query may be reworded before it is searched.
+func (s *Service) rewrites(pol policy.Policy) bool {
+	rp := pol.Retrieval.Rewrite
+	return s.Rewriter != nil && rp != nil && rp.Enabled
+}
+
+// localNow is the clock in the caller's time zone.
+func (s *Service) localNow() time.Time {
+	if s.Location == nil {
+		return s.now().UTC()
+	}
+	return s.now().In(s.Location)
 }
 
 func cachedItems(ctx context.Context, c EpochCache, key string, epochHot int64) (fusedItems, bool) {
@@ -204,15 +251,26 @@ func (s *Service) retrieve(ctx context.Context, snap snapshot, p plan) (fusedIte
 	}
 	q := p.query
 	var rewriteCode string
+	memo := p.memo
 	if s.Rewriter != nil {
-		q.Text, rewriteCode = s.Rewriter.Rewrite(ctx, snap.scope.TenantID, q.Text, snap.policy.Policy.Retrieval.Rewrite)
+		memo.rewrite.Do(func() {
+			memo.text, memo.code = s.Rewriter.Rewrite(ctx, snap.scope.TenantID, q.Text, snap.policy.Policy.Retrieval.Rewrite)
+		})
+		q.Text, rewriteCode = memo.text, memo.code
 	}
-	retriever := s.Retriever
-	retriever.Embedder = snap.embedder
-	res, err := retriever.Recall(ctx, snap.scope, q, snap.policy.Policy)
-	if err != nil {
-		return got, err
+	if memo.found == nil {
+		retriever := s.Retriever
+		retriever.Embedder = snap.embedder
+		if retriever.Now == nil {
+			retriever.Now = s.localNow
+		}
+		found, err := retriever.Search(ctx, snap.scope, q, snap.policy.Policy)
+		if err != nil {
+			return got, err
+		}
+		memo.found = found
 	}
+	res := memo.found.Rank(ctx, q.CurrentSession)
 	got.Degraded, got.transient = res.Degraded, res.Transient
 	if rewriteCode != "" {
 		got.Degraded, got.transient = append(got.Degraded, rewriteCode), true
@@ -221,7 +279,7 @@ func (s *Service) retrieve(ctx context.Context, snap snapshot, p plan) (fusedIte
 		got.Items = append(got.Items, Item{
 			ID: it.ID, Kind: it.Kind, Content: it.Content, Score: it.Score, Confidence: it.Confidence,
 			ValidFrom: it.ValidFrom, ValidTo: it.ValidTo, EventIDs: it.Provenance, Tokens: tokens.Estimate(it.Content),
-			Status: it.Status, Sources: it.Sources,
+			Status: it.Status, Sources: it.Sources, SessionID: it.SessionID,
 		})
 	}
 	return got, nil

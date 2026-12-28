@@ -24,10 +24,13 @@ const (
 
 // delegate swaps a service principal for the user named in the request, so
 // everything behind it reads and writes that user's memory only. A request
-// without the header keeps its own identity.
+// without the header keeps its own identity, unless the principal must name one.
 func (s *Server) delegate(r *http.Request, p auth.Principal) (auth.Principal, error) {
 	values, groupValues := r.Header.Values(userHeader), r.Header.Values(groupsHeader)
 	if len(values) == 0 && len(groupValues) == 0 {
+		if p.NamesUser {
+			return p, &auth.Error{Code: "invalid_request", Status: http.StatusBadRequest, Message: "name the user in " + userHeader}
+		}
 		return p, nil
 	}
 	// memory.admin does not imply this: the scope has to be granted by name.
@@ -37,6 +40,11 @@ func (s *Server) delegate(r *http.Request, p auth.Principal) (auth.Principal, er
 	if len(values) != 1 || !domain.ValidExternalRef(values[0]) {
 		return p, &auth.Error{Code: "invalid_request", Status: http.StatusBadRequest,
 			Message: userHeader + " must be one id of 1 to 200 printable ASCII characters without spaces"}
+	}
+	if p.NamesUser && values[0] == s.cfg.UserExternalRef {
+		// Its memory was written without users, by whoever ran the program.
+		return p, &auth.Error{Code: "invalid_request", Status: http.StatusBadRequest,
+			Message: userHeader + " names the user of embedded mode without users; choose another id"}
 	}
 	groups, err := assertedGroups(groupValues)
 	if err != nil {

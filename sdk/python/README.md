@@ -146,15 +146,17 @@ from onemem import OneMem, OneMemClient
 hub = OneMemClient("http://127.0.0.1:8080", token="om_...",
                    tenant_id="...", user_id="...", redact=["email", "credential"])
 
-# Local hub that you do not have to start: runs `onemem migrate` and `onemem serve`
-# on a free loopback port (binary from binary=, $ONEMEM_BIN or PATH), against a
-# PostgreSQL database with pgvector that you provide (db_url= or $ONEMEM_DB_URL).
-with OneMem(db_url="postgres://...") as local:   # default policy; policy= takes a path or dict
-    local.client.remember([...])
+# A server that your program runs: `onemem migrate` and `onemem serve` on a loopback
+# port (binary from binary=, $ONEMEM_BIN or PATH), against a PostgreSQL database with
+# pgvector that you provide (db_url= or $ONEMEM_DB_URL).
+with OneMem(db_url="postgres://...", users=True, data_dir="./onemem-data") as memory:
+    memory.for_user("alice").retain("I prefer short answers.")
 ```
 
-`OneMem` raises `ValueError` without a database URL. `close()` stops the process and
-removes the temporary data directory; the database is kept.
+`OneMem` also takes the models and the vector index as objects, and shares one server
+between the processes that name the same `data_dir`. The
+[SDK guide](../../docs/sdk.md#python-with-its-own-server) has a complete example.
+`close()` stops the server and removes a temporary data directory; the database is kept.
 
 `OneMemClient` defaults to `agent_id="python-sdk"`; pass your own agent id (any
 `^[a-z][a-z0-9-]{1,31}$`). The hub registers a new agent on its first event.

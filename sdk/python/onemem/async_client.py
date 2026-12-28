@@ -57,7 +57,7 @@ class AsyncClient(BaseClient):
     def blocking(self) -> Client:
         """A new blocking client with the same server, token, timeout, user and groups."""
         client = Client(self.base_url, self._token, timeout=self._timeout)
-        client._user, client._groups = self._user, self._groups
+        client._user, client._groups, client._needs_user = self._user, self._groups, self._needs_user
         return client
 
     remember = _operation(_calls.remember)

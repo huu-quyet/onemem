@@ -123,8 +123,8 @@ func ParseTimeRange(text string, now time.Time) (TimeRange, bool) {
 	if m := reYear.FindStringSubmatch(s); m != nil {
 		y, _ := strconv.Atoi(m[1])
 		if y >= 1970 && y <= 9999 {
-			start := time.Date(y, 1, 1, 0, 0, 0, 0, now.Location())
-			return TimeRange{Start: start, End: start.AddDate(1, 0, 0), Phrase: strings.TrimSpace(m[0])}, true
+			start, end := unitWindow(noon(y, 1, 1, now.Location()), "year")
+			return TimeRange{Start: start, End: end, Phrase: strings.TrimSpace(m[0])}, true
 		}
 	}
 	return TimeRange{}, false
@@ -161,56 +161,77 @@ func unitOf(word string) string {
 	}
 }
 
+// Calendar arithmetic is done at noon, which every day has. Some zones move the
+// clock at midnight, and a date built or shifted there can land on the day
+// before.
+func noon(y int, m time.Month, d int, loc *time.Location) time.Time {
+	return time.Date(y, m, d, 12, 0, 0, 0, loc)
+}
+
+func noonOf(t time.Time) time.Time {
+	y, m, d := t.Date()
+	return noon(y, m, d, t.Location())
+}
+
+// startOfDay is the first instant of the day of t: 00:00, or 01:00 where the
+// clock skips midnight.
 func startOfDay(t time.Time) time.Time {
 	y, m, d := t.Date()
-	return time.Date(y, m, d, 0, 0, 0, 0, t.Location())
+	start := time.Date(y, m, d, 0, 0, 0, 0, t.Location())
+	if start.Day() != d {
+		// The day begins where the zone in force at noon does.
+		start, _ = noon(y, m, d, t.Location()).ZoneBounds()
+	}
+	return start
 }
 
 func startOfWeek(t time.Time) time.Time {
-	day := startOfDay(t)
+	day := noonOf(t)
 	offset := (int(day.Weekday()) + 6) % 7 // Monday = 0
 	return day.AddDate(0, 0, -offset)
 }
 
 func startOfMonth(t time.Time) time.Time {
 	y, m, _ := t.Date()
-	return time.Date(y, m, 1, 0, 0, 0, 0, t.Location())
+	return noon(y, m, 1, t.Location())
 }
 
 func startOfYear(t time.Time) time.Time {
-	return time.Date(t.Year(), 1, 1, 0, 0, 0, 0, t.Location())
+	return noon(t.Year(), 1, 1, t.Location())
 }
 
 // unitWindow returns the calendar unit that contains t.
 func unitWindow(t time.Time, unit string) (time.Time, time.Time) {
+	var first, next time.Time
 	switch unit {
 	case "day":
-		s := startOfDay(t)
-		return s, s.AddDate(0, 0, 1)
+		first = noonOf(t)
+		next = first.AddDate(0, 0, 1)
 	case "week":
-		s := startOfWeek(t)
-		return s, s.AddDate(0, 0, 7)
+		first = startOfWeek(t)
+		next = first.AddDate(0, 0, 7)
 	case "month":
-		s := startOfMonth(t)
-		return s, s.AddDate(0, 1, 0)
+		first = startOfMonth(t)
+		next = first.AddDate(0, 1, 0)
 	default:
-		s := startOfYear(t)
-		return s, s.AddDate(1, 0, 0)
+		first = startOfYear(t)
+		next = first.AddDate(1, 0, 0)
 	}
+	return startOfDay(first), startOfDay(next)
 }
 
 func shift(t time.Time, unit string, n int) time.Time {
 	switch unit {
 	case "day":
-		return t.AddDate(0, 0, n)
+		return noonOf(t).AddDate(0, 0, n)
 	case "week":
-		return t.AddDate(0, 0, 7*n)
+		return noonOf(t).AddDate(0, 0, 7*n)
 	case "month":
 		// Shift from the first of the month so "1 month ago" on 31 March is
 		// February, not 3 March.
 		return startOfMonth(t).AddDate(0, n, 0)
 	default:
-		return t.AddDate(n, 0, 0)
+		return noonOf(t).AddDate(n, 0, 0)
 	}
 }
 
@@ -261,6 +282,6 @@ func monthRange(now time.Time, month time.Month, year, phrase string) TimeRange 
 	} else if month > now.Month() {
 		y--
 	}
-	start := time.Date(y, month, 1, 0, 0, 0, 0, now.Location())
-	return TimeRange{Start: start, End: start.AddDate(0, 1, 0), Phrase: phrase}
+	start, end := unitWindow(noon(y, month, 1, now.Location()), "month")
+	return TimeRange{Start: start, End: end, Phrase: phrase}
 }

@@ -40,6 +40,8 @@ type Config struct {
 	BudgetCapability string
 	// SkipShortRetention drops turns whose privacy.retention_class is "short".
 	SkipShortRetention bool
+	// Location is the time zone a turn's day is taken in; nil means UTC.
+	Location *time.Location
 }
 
 // Extractor runs one window through the tiers.
@@ -72,6 +74,16 @@ func New(cfg Config) *Extractor {
 
 // PromptVersion returns the version this extractor stamps on candidates.
 func (e *Extractor) PromptVersion() string { return e.cfg.PromptVersion }
+
+// CacheVersion is the part of a cached result's key that covers the prompt. The
+// time zone decides the date the model reads beside every turn.
+func (e *Extractor) CacheVersion() string {
+	if e.cfg.Location == nil {
+		return e.cfg.PromptVersion
+	}
+	// The host's own zone is always called "Local", so the offset is part of it.
+	return e.cfg.PromptVersion + "@" + e.cfg.Location.String() + time.Now().In(e.cfg.Location).Format("Z07:00")
+}
 
 // Model returns the model name this extractor records.
 func (e *Extractor) Model() string { return e.cfg.Model }
@@ -125,6 +137,9 @@ func (e *Extractor) Extract(ctx context.Context, scope domain.Scope, w Window, k
 	if e.cfg.Chatter != nil {
 		modelCands := e.runModel(ctx, &res, scope, w, known, charge)
 		groundCandidates(modelCands, w)
+		// Before the dedupe below, which would drop the dated statement as a
+		// restatement of the undated one.
+		kept = dropUndated(kept, modelCands, e.cfg.MinConfidence)
 		if len(modelCands) > 0 {
 			e.embed(ctx, &res, modelCands, nil)
 			// Compare against the heuristic survivors too: the model restating
@@ -149,7 +164,7 @@ func (e *Extractor) Extract(ctx context.Context, scope domain.Scope, w Window, k
 
 // runModel renders, charges and calls tier 4, recording why it was skipped.
 func (e *Extractor) runModel(ctx context.Context, res *Result, scope domain.Scope, w Window, known []KnownFact, charge Charger) []Candidate {
-	rendered, err := renderWindow(w, known)
+	rendered, err := renderWindow(w, known, e.cfg.Location)
 	if err != nil {
 		res.Degraded = append(res.Degraded, DegradedPrompt)
 		return nil

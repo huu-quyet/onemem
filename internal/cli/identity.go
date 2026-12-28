@@ -34,17 +34,22 @@ func openAdmin(dbURL *string) (*postgres.Admin, error) {
 // only for onboarding commands such as `tenant import`, which run while the
 // process may still be configured for embedded mode.
 func openOwner(dbURL string) (*postgres.Admin, error) {
-	dsn := dbURL
-	if dsn == "" {
-		dsn = os.Getenv("ONEMEM_ADMIN_DB_URL")
-	}
-	if dsn == "" {
-		dsn = os.Getenv("ONEMEM_DB_URL")
-	}
+	dsn := ownerDSN(dbURL)
 	if dsn == "" {
 		return nil, fmt.Errorf("ONEMEM_ADMIN_DB_URL or --db-url is required")
 	}
 	return postgres.OpenAdmin(context.Background(), dsn)
+}
+
+// ownerDSN is the flag, else the owner's connection, else the server's.
+func ownerDSN(flag string) string {
+	if flag != "" {
+		return flag
+	}
+	if dsn := os.Getenv("ONEMEM_ADMIN_DB_URL"); dsn != "" {
+		return dsn
+	}
+	return os.Getenv("ONEMEM_DB_URL")
 }
 
 func newTenantCmd() *cobra.Command {

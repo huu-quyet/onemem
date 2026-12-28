@@ -300,6 +300,7 @@ for a prompt. It needs `memory.read`.
 ```
 
 - `scope.tenant_id` and `scope.user_id` are not sent. The server takes them from the credential.
+- `scope.session_id` takes the session UUID or your own session name. A name is mapped to the same session as in `POST /v1/memories`, from `scope.agent_id` or the agent of the token. The `session_id` filter of `GET /v1/recalls` accepts both too.
 - `scope.scope_key` selects a project. It has the form `prj_` followed by 16 lowercase hex characters. Without it, project-scoped facts are not returned. A malformed key is `400`.
 - `kinds` defaults to facts, profile and lessons, plus accepted decisions. `procedure` and `skill` must be asked for. To get proposed decisions as well, name `decision` and check `status` on each item. `habit` returns one summary per kind of entity the user works with. An unknown kind is `400`.
 - `budget_tokens` is capped by the tenant policy. A request can ask for less, never more.
@@ -351,7 +352,13 @@ for a prompt. It needs `memory.read`.
 ```
 
 - Each item has a `kind`. `event` items are stored turns or notes that matched the query. `fact` items are facts extracted from them. `decision` items carry a `status` (`accepted`, `proposed` or `superseded`) and their `event_id`.
+- Facts, stored turns, decisions and lessons are ranked separately and then merged with equal weight, so extracted facts do not push out the turns they came from. Turns of the session in `scope.session_id` come after every other item, and fill only the places in `top_k` that are left.
+- When a stored note or turn says exactly what a fact written from it says, only the fact is returned. Its `provenance.event_ids` names the note or turn.
+- A decision that the server extracted from a conversation, and that nobody recorded as a decision, is a fact of kind `event`. Ask for `event` to select it. Asking for `decision` returns only decisions that were recorded as such.
 - `items[].provenance.event_ids` names the events the item came from.
+- `valid_from` is the time a memory became true. For an `event` item it is the time the turn was said.
+- `context.rendered` holds each memory as `<memory kind="…" id="…" provenance="…" date="YYYY-MM-DD">`. The date is the day of `valid_from` in the time zone of the server (`ONEMEM_TIMEZONE`). When two memories disagree, tell your model that the newer date wins.
+- `context.rendered` includes stored turns of other sessions, at most 1,200 characters of each. Turns of the session named in `scope.session_id` are left out, because your own history already has them. Send `scope.session_id` to avoid repeating them.
 - `cache` reports whether the answer came from a cache. `c3` and `c6` are the names of two recall caches. They are reported as `hit` or `miss`, and `c6` is omitted when that cache is off for the tenant.
 - `cache.hint` marks the part of `context.rendered` that stays the same from one call to the next, so a model provider can cache it. It is present only when `include_context` is `true` and at least one stable block exists. The prefix is the first 16 hex characters of a SHA-256 over those blocks. Put that prefix first in your prompt. [client-contract.md](client-contract.md#7-prompt-caching) explains how.
 - `degraded` lists what could not be used, without failing the request:
@@ -363,6 +370,7 @@ for a prompt. It needs `memory.read`.
 | `embedding_dim_mismatch` | The model's vector width differs from the stored width. See [local-dev-models.md](local-dev-models.md). |
 | `rerank_disabled` | The rerank step failed or timed out, so the fused order was kept |
 | `graph_unavailable` | The graph source failed. The other sources answered. |
+| `vector_unavailable` | Qdrant or Milvus is configured and did not answer in time. Facts were found by their words and links only. |
 | `rewrite_unavailable` | The query rewrite model failed. The original query was used. |
 
 - With no matching item the response is `200` with `items: []`. That is not an error.
@@ -373,7 +381,7 @@ for a prompt. It needs `memory.read`.
 - Words must all match by default. If nothing matches and the query has several words, the search is retried with any word matching.
 - Sources are full-text search over facts, decisions, lessons and turns, and, when an embedding model is configured, vector search over facts and decisions. Results are merged, checked for validity and de-duplicated.
 - Tenant and user filters are applied before the search, never after.
-- A repeated identical question can return a cached answer. The cache key includes the tenant, the user, the project and the policy version. A cache hit is never shared between users.
+- A repeated identical question can return a cached answer. The cache key includes the tenant, the user, the project and the policy version. A cache hit is never shared between users. When the question names a time, or query rewriting is on, the key also includes the current day.
 - Query rewriting, when enabled, runs only on a cache miss and never delays a hit.
 
 ---
@@ -667,6 +675,7 @@ tools over standard input and output. [sdk.md](sdk.md) and
 | `feedback` | Says whether a recall helped | `memory.write` |
 
 - There is no MCP session. Each request stands alone. A write joins the session named by its `session_id` argument, or a session for the current day when you give none.
+- `recall` takes the same `session_id`, and optional `turn_id` and `run_id`. They work as `scope.session_id`, `turn_id` and `run_id` of `POST /v1/recall`. Without `session_id`, the recall names no session.
 - Confirmation is requested from the host as an input request. If the host cannot ask the user, a decision is stored as proposed and a forget stays a preview, and the answer says so.
 - Promotion, deprecation and review of candidates are not offered through MCP.
 

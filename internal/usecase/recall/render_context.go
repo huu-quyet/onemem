@@ -28,11 +28,12 @@ type Context struct {
 // The request budget is the total the blocks split.
 func (s *Service) render(ctx context.Context, snap snapshot, budget int, habits, facts []Item, profile domain.Profile, selection memory.Selection) *Context {
 	in := assemble.Input{
-		Facts:     packFacts(slices.Concat(habits, facts)),
+		Facts:     packFacts(slices.Concat(habits, facts), snap.scope.SessionID),
 		Profile:   profile.Rendered,
 		Skills:    selection.Skills,
 		Procedure: selection.Procedure,
 		Policy:    snap.policy.Policy,
+		Location:  s.Location,
 	}
 	in.Policy.Context.MaxInputTokens = budget
 	// Habits share the facts block without using up its top_k.
@@ -68,18 +69,28 @@ func (s *Service) coldBlocks(ctx context.Context, snap snapshot, budget int, pro
 	return assemble.ColdBlocks(in), ""
 }
 
-// packFacts keeps the order the caller sees. Journal hits stay out: they are
-// evidence for ranking, and the facts block holds durable facts, not raw turns
-// the history already carries. A proposed decision stays out too: injected text
-// reads as settled, and nobody has settled it.
-func packFacts(items []Item) []assemble.Fact {
+// maxTurnRunes bounds one raw turn in the context: a pasted log must not take
+// the place of every other memory.
+const maxTurnRunes = 1200
+
+// packFacts keeps the order the caller sees. A raw turn of the current session
+// stays out, because the history already carries it. One from another session is
+// often the only copy of what was said: extraction may be off, late, or have
+// judged it not worth a fact. A proposed decision stays out: injected text reads
+// as settled, and nobody has settled it.
+func packFacts(items []Item, sessionID string) []assemble.Fact {
 	out := make([]assemble.Fact, 0, len(items))
 	for _, it := range items {
-		if slices.Contains(it.Sources, retrieve.SourceJournal) || it.Status == domain.DecisionProposed {
+		turn := slices.Contains(it.Sources, retrieve.SourceJournal)
+		if turn && it.SessionID != "" && it.SessionID == sessionID || it.Status == domain.DecisionProposed {
 			continue
 		}
+		content := it.Content
+		if runes := []rune(content); turn && len(runes) > maxTurnRunes {
+			content = string(runes[:maxTurnRunes]) + "…"
+		}
 		out = append(out, assemble.Fact{
-			ID: it.ID, Kind: it.Kind, Content: it.Content, Provenance: strings.Join(it.EventIDs, ","),
+			ID: it.ID, Kind: it.Kind, Content: content, Provenance: strings.Join(it.EventIDs, ","),
 			Confidence: it.Confidence, Score: it.Score, ValidFrom: it.ValidFrom, ValidTo: it.ValidTo,
 		})
 	}

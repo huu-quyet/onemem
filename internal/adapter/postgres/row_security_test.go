@@ -17,7 +17,7 @@ import (
 
 // Tables without a tenant context: the ledger, the index settings and the identity
 // tables, which only definer functions read.
-var tablesWithoutTenantPolicy = []string{"schema_migrations", "index_meta", "tenant_links", "user_links", "api_tokens"}
+var tablesWithoutTenantPolicy = []string{"schema_migrations", "index_meta", "vector_index_state", "tenant_links", "user_links", "api_tokens"}
 
 func TestEveryTenantTableHasOnlyTheTwoPolicies(t *testing.T) {
 	rows, err := testpg.SQL(t, testpg.DSN(t)).Query(`
@@ -231,4 +231,9 @@ func seedEveryKind(t *testing.T, st *Store, scope domain.Scope) {
 	trace := domain.RecallTrace{ID: event.NewUUIDv7(), UserID: scope.UserID, CreatedAt: time.Now()}
 	must("trace", st.SaveRecallTraces(ctx, scope.TenantID, []domain.RecallTrace{trace}, time.Hour))
 	must("feedback", st.SaveRecallFeedback(ctx, scope, trace.ID, nil, "useful"))
+	must("vector change", st.withTenant(ctx, scope, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO onemem.vector_outbox (fact_id, tenant_id, user_id) VALUES ($1, $2, $3)`,
+			event.NewUUIDv7(), scope.TenantID, scope.UserID)
+		return err
+	}))
 }

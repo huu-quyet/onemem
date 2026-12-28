@@ -17,7 +17,8 @@ def test_retain_does_not_wait_for_a_hub_that_hangs():
     started = time.monotonic()
     accepted = [writer.retain("x") for _ in range(10)]
     assert time.monotonic() - started < 0.5
-    assert accepted[0] and not accepted[-1]
+    # Two wait and one may be on its way, whenever the thread took it.
+    assert accepted[0] and sum(accepted) <= 3
     writer.close(timeout=0.2)
     assert writer.dropped >= 7
     assert not writer.retain("late")

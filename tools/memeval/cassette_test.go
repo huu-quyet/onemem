@@ -79,6 +79,10 @@ func TestCassetteRecordsThenReplaysWithoutModels(t *testing.T) {
 	if err != nil || len(replayVecs) != 2 || replayVecs[1][0] != vecs[1][0] {
 		t.Fatalf("replayed embed = %v, %v", replayVecs, err)
 	}
+	// Batches differ from run to run; a text keeps its vector.
+	if v, err := models.Embedder.Embed(ctx, llm.KindQuery, []string{"b"}); err != nil || v[0][0] != vecs[1][0] {
+		t.Fatalf("one text of a recorded batch = %v, %v", v, err)
+	}
 	// An unrecorded request fails instead of reaching a model.
 	other := llm.ChatRequest{Messages: []llm.Message{{Role: "user", Content: "q2"}}}
 	if _, err := models.Chatter.Chat(ctx, other); !errors.Is(err, errCassetteMiss) {

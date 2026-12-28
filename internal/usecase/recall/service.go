@@ -44,6 +44,8 @@ type Service struct {
 	Traces *TraceLog
 	// Now is the clock habits are aged against; nil means time.Now in UTC.
 	Now func() time.Time
+	// Location is the time zone of the caller's days; nil means UTC.
+	Location *time.Location
 
 	flights singleflight.Group
 }
@@ -85,6 +87,8 @@ type Item struct {
 	Status string `json:"status,omitempty"`
 	// Sources names the retrieval sources that found the item.
 	Sources []string `json:"sources,omitempty"`
+	// SessionID is the session a journal hit was said in.
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // snapshot is the state every part of one request must agree on.
@@ -183,7 +187,7 @@ func (s *Service) snapshot(ctx context.Context, scope domain.Scope, resolved pol
 	meta, metaErr := s.Store.IndexMeta(ctx)
 	if metaErr == nil {
 		version = meta.Version
-		snap.indexVersion = strconv.FormatInt(version, 10)
+		snap.indexVersion = strconv.FormatInt(version, 10) + meta.Backend
 	}
 	snap.versioned = epochErr == nil && (metaErr == nil || errors.Is(metaErr, domain.ErrNotFound))
 	if emb := s.Retriever.Embedder; emb != nil {

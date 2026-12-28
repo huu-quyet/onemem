@@ -44,7 +44,7 @@ func (s *Store) KnownFacts(ctx context.Context, scope domain.Scope, limit int) (
 			  FROM onemem.memory_facts
 			 WHERE tenant_id = $1 AND user_id = $2 AND valid_to IS NULL AND tx_to IS NULL
 			   AND (scope <> 'project' OR scope_key = $3)
-			 ORDER BY valid_from DESC, id DESC
+			 ORDER BY valid_from DESC, statement, id
 			 LIMIT $4`, scope.TenantID, scope.UserID, scope.ScopeKey, limit)
 		if err != nil {
 			return err

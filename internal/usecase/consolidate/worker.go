@@ -394,7 +394,7 @@ func (w *Worker) extract(ctx context.Context, scope domain.Scope, set Settings, 
 		w.log.Warn("extract cache epoch unavailable", "error", err)
 		return ex.Extract(ctx, scope, window, known, w.st), nil
 	}
-	key := domain.ExtractionCacheKey(scope, ex.Model(), ex.PromptVersion(), set.Version, contentHash(window, scope.ScopeKey))
+	key := domain.ExtractionCacheKey(scope, ex.Model(), ex.CacheVersion(), set.Version, contentHash(window, scope.ScopeKey))
 	var res extract.Result
 	if payload, ok := w.cfg.Cache.Get(ctx, key, hot); ok && json.Unmarshal(payload, &res) == nil {
 		res.Cached = true

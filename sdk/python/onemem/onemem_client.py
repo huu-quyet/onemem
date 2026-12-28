@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
+from ._sharing import AsyncRouteTransport, Route, RouteTransport
 from .async_client import AsyncClient
 from .client import DEFAULT_TIMEOUT, Client
 from .identity import Identity
@@ -135,12 +136,18 @@ class _Bound:
     def recall(self, query: str, *, session_id: str | None = None, **kwargs: Any) -> Any:
         """Recall, mapping a host ``session_id`` to its hub UUID.
 
+        A client made by ``for_user`` sends the name instead: the hub maps it for
+        the user it acts for.
+
         The query is redacted like what is stored: the hub keeps it in the recall
         trace, and a stored ``[redacted:email]`` can only match the same mark.
         """
         query = redact(self.redact_rules, query)
         if session_id and not is_uuid(session_id):
-            session_id = self.session_id(session_id)
+            if self._user:
+                kwargs["agent_id"] = kwargs.get("agent_id") or self.identity.agent_id
+            else:
+                session_id = self.session_id(session_id)
         return super().recall(query, session_id=session_id, **kwargs)  # type: ignore[misc]
 
     def _twin(self, kind: Any) -> Any:
@@ -154,9 +161,17 @@ class _Bound:
             adapter_version=self.identity.adapter_version,
             redact=self.redact_rules,
             timeout=self._timeout,  # type: ignore[attr-defined]
+            transport=_route_transport(kind, self._route),  # type: ignore[attr-defined]
         )
-        twin._user, twin._groups = self._user, self._groups
+        twin._route = self._route  # type: ignore[attr-defined]
+        twin._user, twin._groups, twin._needs_user = self._user, self._groups, self._needs_user
         return twin
+
+
+def _route_transport(kind: Any, route: Route | None) -> Any:
+    if route is None:
+        return None
+    return AsyncRouteTransport(route) if issubclass(kind, AsyncClient) else RouteTransport(route)
 
 
 class OneMemClient(_Bound, Client):

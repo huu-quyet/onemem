@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -54,9 +56,14 @@ func (NoneJudge) FreeOfOld(context.Context, string, string, string) (float64, er
 // instanceResult is one scored recall. It never contains dataset text: only
 // identifiers, counts and timings go into a report.
 type instanceResult struct {
-	Dataset    string         `json:"dataset"`
-	ID         string         `json:"id"`
-	Category   string         `json:"category,omitempty"`
+	Dataset  string `json:"dataset"`
+	ID       string `json:"id"`
+	Category string `json:"category,omitempty"`
+	// Cluster is the shared haystack of the question, empty when it has its own.
+	Cluster string `json:"cluster,omitempty"`
+	// Returned identifies the recalled items in order by a digest of their
+	// content: row ids are random per run, and dataset text stays out of reports.
+	Returned   []string       `json:"returned"`
 	Abstain    bool           `json:"abstain,omitempty"`
 	Gold       int            `json:"gold_sessions,omitempty"`
 	Hits       int            `json:"gold_hits,omitempty"`
@@ -102,6 +109,20 @@ type instanceResult struct {
 	ProcedureHit          bool `json:"procedure_hit,omitempty"`
 
 	LatencyMS float64 `json:"latency_ms"`
+}
+
+// cluster is the unit the question is resampled with.
+func (r instanceResult) cluster() string {
+	if r.Cluster != "" {
+		return r.Cluster
+	}
+	return r.ID
+}
+
+// contentDigest names an item without revealing its text.
+func contentDigest(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:6])
 }
 
 // runResult is one full pass over the dataset.
@@ -164,7 +185,10 @@ type judgeScore struct {
 
 // summary aggregates repeated runs.
 type summary struct {
-	Runs      int                `json:"runs"`
+	Runs int `json:"runs"`
+	// M1CI is the 95% interval of the last run over questions. Spread between
+	// runs says nothing about how many questions back the number.
+	M1CI      *interval          `json:"m1_ci95,omitempty"`
 	Instances int                `json:"instances"`
 	M1        *metricSummary     `json:"m1_recall_at_10,omitempty"`
 	M3        *metricSummary     `json:"m3_token_ratio,omitempty"`
@@ -529,6 +553,16 @@ func combine(runs []runResult, instances int, judgeName string) summary {
 	}
 	if len(runs) > 0 {
 		last := runs[len(runs)-1]
+		var obs []observation
+		for _, result := range last.instances {
+			if result.Scored {
+				obs = append(obs, observation{result.cluster(), result.Recall})
+			}
+		}
+		if len(obs) > 0 {
+			ci := clusterBootstrap(obs)
+			s.M1CI = &ci
+		}
 		abstain, abstainEmpty, empty, ku, kuHit := 0, 0, 0, 0, 0
 		for _, result := range last.instances {
 			if result.Abstain {

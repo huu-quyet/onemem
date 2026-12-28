@@ -46,11 +46,16 @@ case "$cmd" in
       # taken from the dump.
       psql "$target" -qf "$here/roles.sql"
       list=$(mktemp)
-      trap 'rm -f "$list"' EXIT
+      sql=$(mktemp)
+      trap 'rm -f "$list" "$sql"' EXIT
       pg_restore --list "$file" | grep -v ' EXTENSION ' > "$list"
-      # All or nothing: half a restore looks like a database that works.
-      pg_restore --clean --if-exists --no-owner --single-transaction --exit-on-error \
-        --use-list "$list" --dbname "$target" "$file"
+      # The whole script first: a dump that breaks off must not reach the database.
+      pg_restore --no-owner --use-list "$list" --file "$sql" "$file"
+      # The schema is dropped as a whole, because it may be newer than the dump and
+      # hold tables that the dump does not know. All or nothing: half a restore looks
+      # like a database that works.
+      psql "$target" -qX -v ON_ERROR_STOP=1 --single-transaction \
+        -c 'SET client_min_messages = warning' -c 'DROP SCHEMA IF EXISTS onemem CASCADE' -f "$sql" > /dev/null
       echo "restore: pg done"
     else
       usage

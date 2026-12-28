@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 func newServeCmd() *cobra.Command {
 	var listen, dbURL, policyFile string
 	var purgeInterval, retentionWindow time.Duration
+	var untilStdinCloses bool
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the HTTP server",
@@ -39,6 +41,12 @@ func newServeCmd() *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
+			if untilStdinCloses {
+				go func() {
+					_, _ = io.Copy(io.Discard, os.Stdin)
+					stop()
+				}()
+			}
 			return app.Serve(ctx, app.Options{
 				Config: cfg, Models: models, Policy: pol, PolicyVersion: version,
 				PurgeInterval: purgeInterval, RetentionWindow: retentionWindow,
@@ -48,6 +56,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&listen, "listen", "", "listen address (overrides ONEMEM_LISTEN_ADDR)")
 	cmd.Flags().StringVar(&dbURL, "db-url", "", "PostgreSQL connection string")
 	cmd.Flags().StringVar(&policyFile, "policy", "", "path to onemem.json")
+	cmd.Flags().BoolVar(&untilStdinCloses, "until-stdin-closes", false, "stop when standard input ends, so that a program that started the server cannot leave it behind")
 	cmd.Flags().DurationVar(&purgeInterval, "purge-interval", time.Hour, "how often to purge short-retention rows (0 disables)")
 	cmd.Flags().DurationVar(&retentionWindow, "retention-window", 168*time.Hour, "age after which short-retention rows are purged")
 	return cmd

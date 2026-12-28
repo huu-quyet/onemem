@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func setBaseEnv(t *testing.T) {
@@ -20,6 +21,26 @@ func setBaseEnv(t *testing.T) {
 		"ONEMEM_ALLOW_INSECURE_EMBEDDED": "",
 	} {
 		t.Setenv(k, v)
+	}
+}
+
+func TestTimezone(t *testing.T) {
+	setBaseEnv(t)
+	t.Setenv("ONEMEM_TIMEZONE", "Asia/Ho_Chi_Minh")
+	cfg, err := Load(Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if day := time.Date(2024, 3, 1, 23, 0, 0, 0, time.UTC).In(cfg.Timezone).Day(); day != 2 {
+		t.Fatalf("day = %d in %v, want the 2nd", day, cfg.Timezone)
+	}
+	t.Setenv("ONEMEM_TIMEZONE", "Hanoi")
+	if _, err := Load(Overrides{}); err == nil || !strings.Contains(err.Error(), "ONEMEM_TIMEZONE") {
+		t.Fatalf("err = %v, want the bad zone name reported", err)
+	}
+	t.Setenv("ONEMEM_TIMEZONE", "")
+	if cfg, err = Load(Overrides{}); err != nil || cfg.Timezone != time.Local {
+		t.Fatalf("default = %v, %v; want the zone of the host", cfg.Timezone, err)
 	}
 }
 
@@ -105,5 +126,22 @@ func TestLoadKeepsJITTenantPattern(t *testing.T) {
 		if got := cfg.JITTenantPattern.MatchString(claim); got != want {
 			t.Errorf("tenant claim %q allowed = %v, want %v", claim, got, want)
 		}
+	}
+}
+
+func TestEmbeddedTokenIsLongAndOnlyForEmbeddedMode(t *testing.T) {
+	setBaseEnv(t)
+	t.Setenv("ONEMEM_EMBEDDED_TOKEN", "short")
+	if _, err := Load(Overrides{}); err == nil || !strings.Contains(err.Error(), "ONEMEM_EMBEDDED_TOKEN") {
+		t.Fatalf("short token: %v", err)
+	}
+	token := strings.Repeat("x", 32)
+	t.Setenv("ONEMEM_EMBEDDED_TOKEN", token)
+	if cfg, err := Load(Overrides{}); err != nil || cfg.EmbeddedToken != token {
+		t.Fatalf("token = %q, %v", cfg.EmbeddedToken, err)
+	}
+	t.Setenv("ONEMEM_AUTH_MODE", "hub_managed")
+	if _, err := Load(Overrides{}); err == nil {
+		t.Fatal("the token was accepted outside embedded mode")
 	}
 }
