@@ -83,7 +83,7 @@ func TestRerankSendsBoundedExcerpts(t *testing.T) {
 	r := &Retriever{Reranker: stub}
 	rp := rerankPolicy()
 	rp.MaxDocChars = 80
-	got, code := r.rerank(context.Background(), "when does the deploy freeze start", fused, rp, 0.7, 8)
+	got, code := r.rerank(context.Background(), "when does the deploy freeze start", fused, rp, 0.7, 8, "")
 	if code != "" {
 		t.Fatalf("degraded = %q", code)
 	}
@@ -110,7 +110,7 @@ func TestRerankSendsBoundedExcerpts(t *testing.T) {
 func TestRerankWithNothingToRerankIsNotDegraded(t *testing.T) {
 	stub := &stubReranker{scores: []float64{}}
 	for name, r := range map[string]*Retriever{"configured": {Reranker: stub}, "unconfigured": {}} {
-		got, code := r.rerank(context.Background(), "q", nil, rerankPolicy(), 0.7, 8)
+		got, code := r.rerank(context.Background(), "q", nil, rerankPolicy(), 0.7, 8, "")
 		if code != "" {
 			t.Fatalf("%s: degraded = %q, want none for an empty candidate list", name, code)
 		}

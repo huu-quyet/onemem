@@ -160,6 +160,9 @@ type recallIn struct {
 	MinConfidence  float64  `json:"min_confidence,omitempty" jsonschema:"drop items below this confidence"`
 	ValidAt        string   `json:"valid_at,omitempty" jsonschema:"only facts valid at this RFC 3339 time"`
 	Tags           []string `json:"tags,omitempty" jsonschema:"only facts carrying all of these tags"`
+	Session        string   `json:"session_id,omitempty" jsonschema:"your id of this conversation, as given to retain; its own messages are left out of the context"`
+	TurnID         string   `json:"turn_id,omitempty" jsonschema:"your id of the user request this recall is for"`
+	RunID          string   `json:"run_id,omitempty" jsonschema:"your id of the agent execution this recall is for"`
 }
 
 // recallItem mirrors one recalled memory for the model.
@@ -201,9 +204,18 @@ func addRecallTool(srv *mcpsdk.Server, s *Server) {
 		if topK <= 0 {
 			topK = 8
 		}
+		// The name means what it means to retain. Without one no session is named:
+		// a default one would leave other conversations' messages out.
+		sessionID := strings.TrimSpace(in.Session)
+		if sessionID != "" {
+			sessionID = event.HostSessionID(s.tenantID, s.userID, s.agentID, sessionID)
+		}
 		res, err := s.be.Recall(ctx, onemem.RecallRequest{
 			Query:          query,
 			AgentID:        s.agentID,
+			SessionID:      sessionID,
+			TurnID:         in.TurnID,
+			RunID:          in.RunID,
 			Kinds:          in.Kinds,
 			TopK:           topK,
 			BudgetTokens:   in.BudgetTokens,

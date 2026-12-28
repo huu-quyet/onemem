@@ -25,6 +25,7 @@ type stubBackend struct {
 	events     []onemem.Event
 	receipts   int
 	forgetReqs []onemem.ForgetRequest
+	recallReqs []onemem.RecallRequest
 	recall     onemem.RecallResponse
 	err        error
 	feedback   onemem.FeedbackRequest
@@ -54,7 +55,10 @@ func (b *stubBackend) Remember(_ context.Context, evs []onemem.Event) (onemem.Re
 	return rec, nil
 }
 
-func (b *stubBackend) Recall(context.Context, onemem.RecallRequest) (onemem.RecallResponse, error) {
+func (b *stubBackend) Recall(_ context.Context, req onemem.RecallRequest) (onemem.RecallResponse, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.recallReqs = append(b.recallReqs, req)
 	return b.recall, nil
 }
 
@@ -391,5 +395,29 @@ func TestRecallTellsProposalsApart(t *testing.T) {
 	call(t, connect(t, be, nil), "recall", map[string]any{"query": "x"}, &out)
 	if len(out.Items) != 1 || out.Items[0].Status != decisionProposed {
 		t.Fatalf("items = %+v", out.Items)
+	}
+}
+
+// The session of a recall is the one its conversation is stored in, so that the
+// trace is found with that session and its own turns are not handed back.
+func TestRecallNamesTheSessionThatWritesUse(t *testing.T) {
+	be := &stubBackend{}
+	session := connect(t, be, nil)
+
+	var stored retainOut
+	call(t, session, "retain", map[string]any{"content": "we ship on Fridays", "session_id": "chat-1"}, &stored)
+	call(t, session, "recall", map[string]any{"query": "when", "session_id": " chat-1 ", "turn_id": "turn-7", "run_id": "run-3"}, nil)
+	call(t, session, "recall", map[string]any{"query": "when"}, nil)
+
+	got := be.recallReqs
+	if len(got) != 2 {
+		t.Fatalf("want two recalls, got %d", len(got))
+	}
+	if got[0].SessionID != stored.SessionID || got[0].TurnID != "turn-7" || got[0].RunID != "run-3" {
+		t.Fatalf("recall = session %q, turn %q, run %q, want session %q", got[0].SessionID, got[0].TurnID, got[0].RunID, stored.SessionID)
+	}
+	// Without a name there is no conversation to leave out of the answer.
+	if got[1].SessionID != "" || got[1].TurnID != "" || got[1].RunID != "" {
+		t.Fatalf("recall without ids = %+v", got[1])
 	}
 }

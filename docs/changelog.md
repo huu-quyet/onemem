@@ -28,9 +28,10 @@ The first release of OneMem.
 - `GET /v1/memories` pages through stored facts, decisions, lessons and candidates, and `GET /v1/overview` counts them.
 - The packed context gives the date of each memory and includes matching turns from earlier sessions, so a model can tell a new value from the one it replaced.
 - A note and the fact written from it are returned once.
-- Extraction reads the date of each turn and stores "tomorrow" as a calendar date. `ONEMEM_TIMEZONE` sets the time zone of those dates.
+- With a chat model configured, extraction reads the date of each turn and stores "tomorrow" as a calendar date. Without one, or when the model does not date a statement, the words stay as they were said. `ONEMEM_TIMEZONE` sets the time zone of those dates.
+- Turns of the asking session rank after every other memory.
 - Facts, earlier turns, decisions and lessons are ranked separately and merged with equal weight. The packed context uses the whole recall budget when it needs it.
-- Recall answers can be cached. A cache entry is never shared between users.
+- Recall answers can be cached. A cache entry is never shared between users. With query rewrite on, an answer is cached for the day it was asked.
 
 ### Web interface
 
@@ -49,6 +50,7 @@ The first release of OneMem.
 
 - HTTP API under `/v1`, described by [`api/openapi.yaml`](../api/openapi.yaml).
 - `POST /v1/memories` stores plain messages. `POST /v1/events` stores Event v1 records.
+- Recall, and the `session_id` filter of `GET /v1/recalls`, accept your own session name, mapped to the same session as a write.
 - An MCP endpoint at `/mcp`, and `onemem mcp` over standard input and output. Tools: `retain`, `recall`, `note`, `decide`, `forget` and `feedback`.
 - Go client: `NewClient` with `Retain`, `Remember`, `Recall`, `Forget`, `Compact`, `Profile`, `Habits` and `ForUser`.
 - Python client: `OneMemClient` with `AsyncClient`, `BackgroundWriter` that keeps writes through an outage, and a LangChain middleware.

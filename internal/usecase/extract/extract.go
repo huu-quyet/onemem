@@ -137,6 +137,9 @@ func (e *Extractor) Extract(ctx context.Context, scope domain.Scope, w Window, k
 	if e.cfg.Chatter != nil {
 		modelCands := e.runModel(ctx, &res, scope, w, known, charge)
 		groundCandidates(modelCands, w)
+		// Before the dedupe below, which would drop the dated statement as a
+		// restatement of the undated one.
+		kept = dropUndated(kept, modelCands, e.cfg.MinConfidence)
 		if len(modelCands) > 0 {
 			e.embed(ctx, &res, modelCands, nil)
 			// Compare against the heuristic survivors too: the model restating

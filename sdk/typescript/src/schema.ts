@@ -261,6 +261,7 @@ export type RecallRequest = {
   query: string;
   scope?: {
     agent_id?: string;
+    /** The session UUID, or your own session name. A name is resolved with `agent_id`, as POST /v1/memories resolves it. */
     session_id?: string;
     /** Project scope key computed from the working directory and git remote. */
     scope_key?: string;

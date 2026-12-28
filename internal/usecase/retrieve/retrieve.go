@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"slices"
 	"strings"
 	"time"
 
@@ -143,9 +142,22 @@ func (r *Retriever) now() time.Time {
 // Recall runs every enabled source, fuses them with RRF and diversifies with
 // MMR. Model failures only add degrade codes.
 func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol policy.Policy) (Result, error) {
-	var res Result
+	found, err := r.Search(ctx, scope, q, pol)
+	if err != nil {
+		return Result{}, err
+	}
+	return found.Rank(ctx, q.CurrentSession), nil
+}
+
+// Search reads every enabled source. Rank then orders what it found, and
+// q.CurrentSession plays no part until then.
+func (r *Retriever) Search(ctx context.Context, scope domain.Scope, q Query, pol policy.Policy) (*Found, error) {
+	f := &Found{retriever: *r, query: q, policy: pol}
 	if strings.TrimSpace(q.Text) == "" {
-		return res, nil
+		return f, nil
+	}
+	if r.Reranker != nil {
+		f.retriever.Reranker = &onceReranker{Reranker: r.Reranker}
 	}
 	topK := q.TopK
 	if topK <= 0 {
@@ -169,24 +181,23 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 
 	vec, code := r.queryVector(ctx, q.Text)
 	if code != "" {
-		res.Degraded = append(res.Degraded, code)
-		res.Transient = r.Embedder != nil && code != llm.CodeDimMismatch
+		f.degraded = append(f.degraded, code)
+		f.transient = r.Embedder != nil && code != llm.CodeDimMismatch
 	}
 
 	g, gctx := errgroup.WithContext(ctx)
 
-	var factList, eventList, vectorList, graphList, decisionList, decisionVectorList, lessonList []Candidate
 	var graphErr, vectorErr error
 	if q.Decisions {
 		g.Go(func() error {
 			var err error
-			decisionList, err = r.decisionCandidates(gctx, scope, sq, topK)
+			f.decisions, err = r.decisionCandidates(gctx, scope, sq, topK)
 			return err
 		})
 		if len(vec) > 0 {
 			g.Go(func() error {
 				var err error
-				decisionVectorList, err = r.decisionVectorCandidates(gctx, scope, sq, vec)
+				f.decisionVectors, err = r.decisionVectorCandidates(gctx, scope, sq, vec)
 				return err
 			})
 		}
@@ -194,35 +205,35 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 	if q.Lessons {
 		g.Go(func() error {
 			var err error
-			lessonList, err = r.lessonCandidates(gctx, scope, sq, topK)
+			f.lessons, err = r.lessonCandidates(gctx, scope, sq, topK)
 			return err
 		})
 	}
 	if q.Facts {
 		g.Go(func() error {
 			var err error
-			factList, err = r.factCandidates(gctx, scope, sq, topK)
+			f.facts, err = r.factCandidates(gctx, scope, sq, topK)
 			return err
 		})
 		// The graph source is one more candidate list in the same fusion: it
 		// contributes only when entities were written, and a failure degrades to
 		// the other sources rather than failing the recall.
 		g.Go(func() error {
-			graphList, graphErr = r.graphCandidates(gctx, scope, sq)
+			f.graph, graphErr = r.graphCandidates(gctx, scope, sq)
 			return nil
 		})
 	}
 	if q.Journal() {
 		g.Go(func() error {
 			var err error
-			eventList, err = r.eventCandidates(gctx, scope, sq, topK)
+			f.turns, err = r.eventCandidates(gctx, scope, sq, topK)
 			return err
 		})
 	}
 	if len(vec) > 0 && q.Facts {
 		g.Go(func() error {
 			var err error
-			vectorList, err = r.vectorCandidates(gctx, scope, sq, vec)
+			f.vectors, err = r.vectorCandidates(gctx, scope, sq, vec)
 			if errors.Is(err, domain.ErrVectorIndex) && gctx.Err() == nil {
 				vectorErr, err = err, nil
 			}
@@ -230,73 +241,25 @@ func (r *Retriever) Recall(ctx context.Context, scope domain.Scope, q Query, pol
 		})
 	}
 	if err := g.Wait(); err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	if graphErr != nil {
 		slog.Warn("graph recall failed", "err", graphErr)
-		res.Degraded = append(res.Degraded, DegradedGraph)
-		res.Transient = true
+		f.degraded = append(f.degraded, DegradedGraph)
+		f.transient = true
 	}
 	if vectorErr != nil {
 		slog.Warn("vector recall failed", "err", vectorErr)
-		res.Degraded = append(res.Degraded, DegradedVector)
-		res.Transient = true
+		f.degraded = append(f.degraded, DegradedVector)
+		f.transient = true
 	}
-	eventList = currentSessionLast(eventList, q.CurrentSession)
-	stores := [][][]Candidate{
-		{factList, vectorList, graphList}, {eventList}, {decisionList, decisionVectorList}, {lessonList},
-	}
-	var temporal []Candidate
 	// An explicit valid_at already pins the time; otherwise a window the query
 	// names becomes one more ranked list.
 	if q.ValidAt == nil {
 		if window, ok := ParseTimeRange(q.Text, r.now()); ok {
-			temporal = temporalCandidates(window, slices.Concat(stores...)...)
+			f.window = &window
 		}
 	}
-
-	fused := fuseStores(pol.Retrieval.RRFK, stores, temporal)
-	fused = FilterTemporal(fused, q.ValidAt)
-	kinds := q.Kinds
-	if len(kinds) > 0 {
-		kinds = slices.Clone(kinds)
-		if q.Decisions {
-			kinds = append(kinds, KindDecision)
-		}
-		if q.Lessons {
-			kinds = append(kinds, KindLesson)
-		}
-	}
-	fused = FilterKinds(fused, kinds)
-	fused = FilterTags(fused, q.Tags)
-	fused = dropRestated(preferLessons(fused))
-	var picked []Candidate
-	if rp := pol.Retrieval.Rerank; rp == nil || !rp.Enabled {
-		picked = MMR(fused, topK, pol.Retrieval.MMRLambda)
-	} else {
-		var code string
-		picked, code = r.rerank(ctx, q.Text, fused, *rp, pol.Retrieval.MMRLambda, topK)
-		if code != "" {
-			res.Degraded = append(res.Degraded, code)
-			res.Transient = res.Transient || r.Reranker != nil
-		}
-	}
-
-	res.Items = make([]Item, 0, len(picked))
-	for _, c := range picked {
-		res.Items = append(res.Items, Item{
-			ID:         c.ID,
-			Kind:       c.Kind,
-			Content:    c.Content,
-			Score:      c.Fused,
-			Confidence: c.Confidence,
-			ValidFrom:  candidateTime(c),
-			ValidTo:    c.ValidTo,
-			Provenance: c.Provenance,
-			SessionID:  c.SessionID,
-			Sources:    strings.Split(c.Source, "+"),
-			Status:     c.Status,
-		})
-	}
-	return res, nil
+	f.topK = topK
+	return f, nil
 }

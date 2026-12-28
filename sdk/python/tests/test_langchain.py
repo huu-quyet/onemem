@@ -14,7 +14,7 @@ from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
 from langchain_core.tools import tool  # noqa: E402
 
-from onemem import AsyncClient, Client  # noqa: E402
+from onemem import AsyncClient, Client, OneMemClient, session_uuid  # noqa: E402
 from onemem.langchain import OneMemMiddleware, Turn  # noqa: E402
 
 
@@ -191,3 +191,48 @@ def test_agents_that_share_a_uuid_thread_write_to_their_own_sessions(hub):
         agent.invoke(QUESTION, context=Context("42", thread))
         assert memory.writer.flush(timeout=5)
     assert [r.body["session_id"] for r in hub.calls("/v1/memories")] == [f"planner:{thread}", f"writer:{thread}"]
+
+
+def ask(memory, context, use_async):
+    _, agent = build(memory)
+    if use_async:
+        return asyncio.run(agent.ainvoke(QUESTION, context=context))
+    return agent.invoke(QUESTION, context=context)
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("thread", ["chat-1", "0190f3a2-7c4e-7b21-9d3a-5f6e7a8b9c66"])
+def test_a_recall_names_the_session_as_the_write_does(hub, use_async, thread):
+    remembering(hub)
+    memory = OneMemMiddleware(Client(hub.url, "t"), agent_id="planner")
+    ask(memory, Context("42", thread), use_async)
+    assert memory.writer.flush(timeout=5)
+    (recall,), (stored,) = hub.calls("/v1/recall"), hub.calls("/v1/memories")
+    assert recall.body["scope"]["session_id"] == stored.body["session_id"]
+
+
+TENANT, USER = "00000000-0000-0000-0000-000000000001", "0190f3a2-7c4e-7b21-9d3a-5f6e7a8b9c02"
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_a_client_that_knows_its_user_recalls_with_the_session_uuid(hub, use_async):
+    remembering(hub)
+    client = OneMemClient(hub.url, "t", tenant_id=TENANT, user_id=USER)
+    memory = OneMemMiddleware(client, agent_id="planner", single_user=True)  # not the client's agent id
+    ask(memory, Context(session_id="chat-1"), use_async)
+    (recall,) = hub.calls("/v1/recall")
+    assert recall.body["scope"]["session_id"] == session_uuid(TENANT, USER, "planner", "chat-1")
+    memory.writer.close(timeout=5)
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_a_recall_for_a_user_names_the_session_as_the_write_does(hub, use_async):
+    remembering(hub)
+    memory = OneMemMiddleware(OneMemClient(hub.url, "t", tenant_id=TENANT, user_id=USER))
+    ask(memory, Context("42", "chat-1"), use_async)
+    assert memory.writer.flush(timeout=5)
+    (recall,), (stored,) = hub.calls("/v1/recall"), hub.calls("/v1/memories")
+    assert recall.headers["x-onemem-user"] == "42"
+    for field in ("session_id", "agent_id"):
+        assert recall.body["scope"][field] == stored.body[field]
+    memory.writer.close(timeout=5)

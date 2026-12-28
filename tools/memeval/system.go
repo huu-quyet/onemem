@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -79,6 +80,22 @@ func readableSessions(sessions []loaders.Session, dates bool) []loaders.Session 
 			copied.Notes = append(copied.Notes, prefix+n)
 		}
 		out[i] = copied
+	}
+	return out
+}
+
+// withoutRepeatedNotes drops a note that says what a turn of its session says.
+// A control would read that turn twice, while onemem ingests no note when it
+// extracts.
+func withoutRepeatedNotes(sessions []loaders.Session) []loaders.Session {
+	fold := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
+	out := slices.Clone(sessions)
+	for i, s := range out {
+		said := map[string]bool{}
+		for _, t := range s.Turns {
+			said[fold(t.Content)] = true
+		}
+		out[i].Notes = slices.DeleteFunc(slices.Clone(s.Notes), func(n string) bool { return said[fold(n)] })
 	}
 	return out
 }

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -199,5 +200,27 @@ func TestWalkStartsOnlyAtNamesThatLeadSomewhere(t *testing.T) {
 	exec(t, testpg.SQL(t, dsn), `UPDATE memory_facts SET valid_to = now() WHERE id = $1`, ended)
 	if got := walk(t, st, testScope, domain.WalkQuery{About: "Atlas", Depth: 1, Limit: 10}); !slices.Equal(got, []string{"1 Atlas Platform runs on Kubernetes."}) {
 		t.Errorf("got %q", got)
+	}
+}
+
+// The limit is for the whole walk: statements that each stay below it must not add up.
+func TestWalkStopsWhenItsStepsTogetherTakeTooLong(t *testing.T) {
+	st, dsn := newTestStore(t)
+	session := newSession(t, st)
+	note := func() event.Event { return newEvent(session, event.KindNote, "n") }
+	linkedFact(t, st, note(), "Atlas", "is owned by", "Lan")
+	linkedFact(t, st, note(), "Lan", "works in", "Platform team")
+	linkedFact(t, st, note(), "Platform team", "sits in", "Hanoi")
+	// Every statement that reads facts is now slow, by about a second.
+	exec(t, testpg.SQL(t, dsn), `CREATE POLICY slow_reads ON memory_facts AS RESTRICTIVE FOR SELECT
+		USING (pg_sleep(0.2) IS NOT NULL)`)
+
+	started := time.Now()
+	_, err := st.WalkFacts(context.Background(), testScope, domain.WalkQuery{About: "Atlas", Depth: 3, Limit: 10})
+	if !errors.Is(err, domain.ErrTooSlow) {
+		t.Errorf("after %v: %v, want %v", time.Since(started), err, domain.ErrTooSlow)
+	}
+	if took := time.Since(started); took > 4*time.Second {
+		t.Errorf("the walk held its connection for %v", took)
 	}
 }

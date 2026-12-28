@@ -35,6 +35,7 @@ type comparison struct {
 	Returned  []string
 	OnlyA     []string
 	OnlyB     []string
+	OneSided  []string
 	Unscored  int
 	NoRanking int
 }
@@ -60,6 +61,9 @@ func compareRows(a, b []scoredRow) comparison {
 		case !slices.Equal(ra.Returned, rb.Returned):
 			out.Returned = append(out.Returned, rb.ID)
 		}
+		if ra.Scored != rb.Scored {
+			out.OneSided = append(out.OneSided, rb.ID)
+		}
 		if !ra.Scored || !rb.Scored {
 			out.Unscored++
 			continue
@@ -79,14 +83,14 @@ func compareRows(a, b []scoredRow) comparison {
 		}
 	}
 	out.A, out.B, out.Delta = clusterBootstrap(av), clusterBootstrap(bv), clusterBootstrap(dv)
-	for _, ids := range [][]string{out.Better, out.Worse, out.Returned, out.OnlyA, out.OnlyB} {
+	for _, ids := range [][]string{out.Better, out.Worse, out.Returned, out.OnlyA, out.OnlyB, out.OneSided} {
 		sort.Strings(ids)
 	}
 	return out
 }
 
 func (c comparison) changed() bool {
-	return len(c.Better)+len(c.Worse)+len(c.Returned)+len(c.OnlyA)+len(c.OnlyB) > 0
+	return len(c.Better)+len(c.Worse)+len(c.Returned)+len(c.OnlyA)+len(c.OnlyB)+len(c.OneSided) > 0
 }
 
 func (c comparison) write(w io.Writer) {
@@ -110,6 +114,9 @@ func (c comparison) write(w io.Writer) {
 	}
 	if c.Unscored > 0 {
 		fmt.Fprintf(w, "not scored on both sides: %d\n", c.Unscored)
+	}
+	if len(c.OneSided) > 0 {
+		list("scored on one side only", c.OneSided)
 	}
 }
 
