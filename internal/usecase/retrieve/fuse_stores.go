@@ -49,6 +49,27 @@ func fuseStores(k int, stores [][][]Candidate, again ...[]Candidate) []Candidate
 	return out
 }
 
+// splitOwnTurns parts the turns of the caller's session from everything else,
+// keeping the order of both. No session means nothing is its own.
+func splitOwnTurns(cands []Candidate, sessionID string) (others, own []Candidate) {
+	for _, c := range cands {
+		if sessionID != "" && c.SessionID == sessionID && fromJournal(c) {
+			own = append(own, c)
+		} else {
+			others = append(others, c)
+		}
+	}
+	return others, own
+}
+
+// diversify picks the page with MMR. The turns of the caller's session fill only
+// the places that nothing else takes: its history already carries them.
+func diversify(fused []Candidate, topK int, lambda float64, sessionID string) []Candidate {
+	others, own := splitOwnTurns(fused, sessionID)
+	picked := MMR(others, topK, lambda)
+	return append(picked, MMR(own, topK-len(picked), lambda)...)
+}
+
 // currentSessionLast ranks the turns of the caller's own session after all
 // others: its history already carries them.
 func currentSessionLast(turns []Candidate, sessionID string) []Candidate {

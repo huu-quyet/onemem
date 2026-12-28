@@ -5,17 +5,30 @@ import { Card } from '@/components/ui/card'
 import { listMemories, listRecalls, newestRecalls, type MemoryKind, type RecallTrace } from '@/lib/api'
 import { formatTime } from '@/lib/utils'
 
-const listed: MemoryKind[] = ['fact', 'decision', 'lesson']
+/** The most ids the server takes in one request. */
+const idsPerRequest = 200
+
+/**
+ * The list that holds the text of a recalled item. A fact is traced under its stored kind, such as
+ * preference or event. The other kinds are in no list, and a habit's id is not even a UUID.
+ */
+function listOf(kind: string): MemoryKind | undefined {
+  if (kind === 'decision' || kind === 'lesson') return kind
+  return ['profile', 'habit', 'skill', 'procedure'].includes(kind) ? undefined : 'fact'
+}
 
 /** What the agent was given: the traces keep ids, so the text is what is stored now. */
 async function recallsWithText(session: string, turn: string | undefined, signal: AbortSignal) {
   const { recalls } = await listRecalls({ session_id: session, turn_id: turn }, signal)
   const text = new Map<string, string>()
-  await Promise.all(listed.map(async (kind) => {
-    const ids = [...new Set(recalls.flatMap((r) => r.items.filter((i) => i.kind === kind).map((i) => i.id)))].slice(0, 200)
-    if (!ids.length) return
-    const { memories } = await listMemories({ kind, ids: ids.join(','), limit: 200 }, signal)
-    for (const m of memories) text.set(m.id, m.content)
+  const items = recalls.flatMap((r) => r.items)
+  await Promise.all((['fact', 'decision', 'lesson'] as const).map(async (kind) => {
+    const ids = [...new Set(items.filter((i) => listOf(i.kind) === kind).map((i) => i.id))]
+    for (let from = 0; from < ids.length; from += idsPerRequest) {
+      const batch = ids.slice(from, from + idsPerRequest).join(',')
+      const { memories } = await listMemories({ kind, ids: batch, limit: idsPerRequest }, signal)
+      for (const m of memories) text.set(m.id, m.content)
+    }
   }))
   return { recalls, text }
 }
@@ -39,9 +52,11 @@ export function RecallList({ session, turn }: { session: string; turn?: string }
 }
 
 /** A trace names more kinds than can be listed, and what was forgotten since has no text. */
-const Unread = ({ kind, id }: { kind: string; id: string }) => (
+const Unread = ({ item: { kind, id, sources } }: { item: RecallTrace['items'][number] }) => (
   <span className="text-muted">
-    {kind === 'event' ? 'A message from an earlier turn' : listed.some((k) => k === kind) ? 'No longer stored' : 'Text not shown here'}{' '}
+    {kind === 'event' && sources?.includes('event_fts') // a raw message, not a fact of this kind
+      ? 'A message from an earlier turn'
+      : listOf(kind) ? 'No longer stored' : 'Text not shown here'}{' '}
     <span className="font-mono text-xs">{id}</span>
   </span>
 )
@@ -61,7 +76,7 @@ function Recall({ trace, text }: { trace: RecallTrace; text: Map<string, string>
           {trace.items.map((item) => (
             <li key={`${item.kind}-${item.id}`} className="flex gap-2">
               <Badge className="self-start">{item.kind}</Badge>
-              <span className="min-w-0 break-words">{text.get(item.id) ?? <Unread kind={item.kind} id={item.id} />}</span>
+              <span className="min-w-0 break-words">{text.get(item.id) ?? <Unread item={item} />}</span>
             </li>
           ))}
         </ol>

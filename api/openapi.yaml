@@ -1405,7 +1405,9 @@ paths:
       parameters:
         - name: session_id
           in: query
-          description: Only recalls sent with this `scope.session_id`.
+          description: >-
+            Only recalls of this session: its UUID, or the name the client uses
+            for it. A name is resolved with `agent_id`, or the agent of the token.
           schema: {type: string}
         - name: agent_id
           in: query
@@ -2176,7 +2178,11 @@ components:
           type: object
           properties:
             agent_id: {type: string}
-            session_id: {type: string, format: uuid}
+            session_id:
+              type: string
+              description: >-
+                The session UUID, or your own session name. A name is resolved
+                with `agent_id`, as POST /v1/memories resolves it.
             scope_key:
               type: string
               pattern: '^(prj_[0-9a-f]{16})?$'

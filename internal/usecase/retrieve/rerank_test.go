@@ -65,7 +65,7 @@ func rerankPolicy() policy.RerankPolicy {
 func TestRerankReordersByCrossEncoderScore(t *testing.T) {
 	stub := &stubReranker{scores: []float64{0.1, 0.9, 0.2, 0.8, 0.3}}
 	r := &Retriever{Reranker: stub}
-	got, code := r.rerank(context.Background(), "q", fusedCandidates(5), rerankPolicy(), 0.7, 8)
+	got, code := r.rerank(context.Background(), "q", fusedCandidates(5), rerankPolicy(), 0.7, 8, "")
 	if code != "" {
 		t.Fatalf("degraded = %q, want empty", code)
 	}
@@ -86,7 +86,7 @@ func TestRerankScoresNeverLeakIntoResults(t *testing.T) {
 	for _, c := range fused {
 		before[c.ID] = c.Fused
 	}
-	got, _ := r.rerank(context.Background(), "q", fused, rerankPolicy(), 0.7, 8)
+	got, _ := r.rerank(context.Background(), "q", fused, rerankPolicy(), 0.7, 8, "")
 	for _, c := range got {
 		if c.Score != 0 || c.Fused != before[c.ID] {
 			t.Fatalf("candidate %s score=%v fused=%v, want fused=%v", c.ID, c.Score, c.Fused, before[c.ID])
@@ -98,7 +98,7 @@ func TestRerankErrorKeepsRRFOrder(t *testing.T) {
 	stub := &stubReranker{err: errors.New("boom")}
 	r := &Retriever{Reranker: stub}
 	fused := fusedCandidates(5)
-	got, code := r.rerank(context.Background(), "q", fused, rerankPolicy(), 0.7, 8)
+	got, code := r.rerank(context.Background(), "q", fused, rerankPolicy(), 0.7, 8, "")
 	if code != DegradedRerankDisabled {
 		t.Fatalf("degraded = %q, want %q", code, DegradedRerankDisabled)
 	}
@@ -114,7 +114,7 @@ func TestRerankTimeoutKeepsRRFOrder(t *testing.T) {
 	rp := rerankPolicy()
 	rp.TimeoutMS = 20
 	start := time.Now()
-	got, code := r.rerank(context.Background(), "q", fusedCandidates(3), rp, 0.7, 8)
+	got, code := r.rerank(context.Background(), "q", fusedCandidates(3), rp, 0.7, 8, "")
 	if code != DegradedRerankDisabled {
 		t.Fatalf("degraded = %q, want %q", code, DegradedRerankDisabled)
 	}
@@ -129,7 +129,7 @@ func TestRerankTimeoutKeepsRRFOrder(t *testing.T) {
 func TestRerankWithoutClientDegrades(t *testing.T) {
 	r := &Retriever{}
 	fused := fusedCandidates(3)
-	got, code := r.rerank(context.Background(), "q", fused, rerankPolicy(), 0.7, 8)
+	got, code := r.rerank(context.Background(), "q", fused, rerankPolicy(), 0.7, 8, "")
 	if code != DegradedRerankDisabled {
 		t.Fatalf("degraded = %q, want %q", code, DegradedRerankDisabled)
 	}
@@ -144,7 +144,7 @@ func TestRerankUsesTopInAndTopOut(t *testing.T) {
 	rp := rerankPolicy()
 	rp.TopIn = 3
 	rp.TopOut = 2
-	got, _ := r.rerank(context.Background(), "q", fusedCandidates(6), rp, 0.7, 6)
+	got, _ := r.rerank(context.Background(), "q", fusedCandidates(6), rp, 0.7, 6, "")
 	if len(stub.docs) != 3 {
 		t.Fatalf("documents sent = %d, want 3", len(stub.docs))
 	}
@@ -159,7 +159,7 @@ func TestRerankUsesTopInAndTopOut(t *testing.T) {
 func TestRerankRejectsScoreCountMismatch(t *testing.T) {
 	stub := &stubReranker{scores: []float64{0.9}}
 	r := &Retriever{Reranker: stub}
-	_, code := r.rerank(context.Background(), "q", fusedCandidates(3), rerankPolicy(), 0.7, 8)
+	_, code := r.rerank(context.Background(), "q", fusedCandidates(3), rerankPolicy(), 0.7, 8, "")
 	if code != DegradedRerankDisabled {
 		t.Fatalf("degraded = %q, want %q", code, DegradedRerankDisabled)
 	}

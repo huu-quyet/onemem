@@ -137,6 +137,32 @@ test('goes from an agent to a session, a turn, its events and what was remembere
   await expect(page.getByText('Nothing matches.')).toBeVisible()
 })
 
+test('shows the text of recalled facts of every stored kind, however many were recalled', async ({ page }) => {
+  const session = randomUUID()
+  const fact = `The ferry${randomUUID().slice(0, 8)} leaves at noon`
+  await store([{ ...event(session, fact), kind: 'note', role: undefined }])
+  await api('recall', { query: fact, scope: { session_id: session } })
+
+  // Only extraction with a model stores a preference, and one answer rarely holds 200 items. So the
+  // trace is rewritten: it names the stored fact as a preference, behind 200 forgotten ones and a habit.
+  await page.route('**/ui/api/recalls?*', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    const [trace] = body.recalls
+    const stored = trace.items.filter((i: { kind: string }) => i.kind === 'fact')
+    const forgotten = Array.from({ length: 200 }, (_, n) => ({ id: randomUUID(), kind: 'event', rank: n + 1, score: 1, sources: ['fact_fts'] }))
+    trace.items = [...forgotten, ...stored.map((i: object) => ({ ...i, kind: 'preference' })), { id: 'habit:tool_usage', kind: 'habit', rank: 202, score: 1 }]
+    await route.fulfill({ response, json: body })
+  })
+
+  await open(page, `/ui/sessions/${session}`)
+  await page.getByRole('tab', { name: 'Recalled' }).click()
+  const recalled = page.getByRole('tabpanel')
+  await expect(recalled.getByText(fact)).toBeVisible()
+  await expect(recalled.getByText('No longer stored')).toHaveCount(200)
+  await expect(recalled.getByText('Text not shown here')).toHaveCount(1)
+})
+
 test('shows stored markup as text', async ({ page }) => {
   const session = randomUUID()
   const attack = `<img src=x onerror="document.title='owned'"><script>document.title='owned'</script> [x](javascript:alert(1)) ${randomUUID()}`

@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/rand/v2"
+	"net"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -15,8 +18,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/huu-quyet/onemem/internal/adapter/postgres"
+	"github.com/huu-quyet/onemem/internal/adapter/postgres/migrate"
 	"github.com/huu-quyet/onemem/internal/adapter/vectorindex"
 	"github.com/huu-quyet/onemem/internal/domain"
+	"github.com/huu-quyet/onemem/internal/domain/policy"
+	"github.com/huu-quyet/onemem/internal/platform/config"
 	"github.com/huu-quyet/onemem/internal/testkit/testpg"
 	"github.com/huu-quyet/onemem/internal/usecase/vectorsync"
 )
@@ -26,6 +32,7 @@ type hookedIndex struct {
 	domain.VectorIndex
 	down         error
 	beforeUpsert func()
+	upserts      int
 	// everybody ignores the owner, as an index with a broken filter would.
 	everybody []string
 }
@@ -45,6 +52,7 @@ func (h *hookedIndex) Upsert(ctx context.Context, c string, p []domain.VectorPoi
 		h.beforeUpsert = nil
 		f()
 	}
+	h.upserts++
 	return h.VectorIndex.Upsert(ctx, c, p)
 }
 
@@ -271,6 +279,123 @@ func TestForgettingWhileTheVectorIsSentRemovesIt(t *testing.T) {
 	})
 }
 
+// A queued row that an open write holds cannot be finished. The worker sends it
+// and comes back later instead of sending it again and again.
+func TestAnOpenWriteDoesNotMakeTheWorkerSpin(t *testing.T) {
+	eachBackend(t, func(c *copyTest) {
+		c.sync()
+		a := c.add(c.mine, "a", axis(0))
+		tx, err := c.db.Begin()
+		if err != nil {
+			c.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.Exec(`UPDATE memory_facts SET embedding = (SELECT ('[0,1' || repeat(',0', $2 - 2) || ']')::public.vector) WHERE id = $1`, a, testDim); err != nil {
+			c.Fatal(err)
+		}
+
+		c.idx.upserts = 0
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := c.worker.Sync(ctx); err != nil {
+			c.Fatalf("sync = %v after %d upserts", err, c.idx.upserts)
+		}
+		if c.idx.upserts > 2 {
+			c.Fatalf("%d upserts for one held row", c.idx.upserts)
+		}
+
+		if err := tx.Commit(); err != nil {
+			c.Fatal(err)
+		}
+		c.sync()
+		c.recall(c.mine, axis(1), a)
+		if q, err := c.st.VectorQueue(context.Background()); err != nil || q.Waiting != 0 {
+			c.Fatalf("queue = %+v, %v", q, err)
+		}
+	})
+}
+
+// A server that was upgraded before "onemem migrate" ran has to start, so that
+// /readyz can say what is wrong. Nothing listens at the index address: the server
+// must not depend on it either.
+func TestServeStartsOnASchemaThatLacksTheVectorState(t *testing.T) {
+	for _, backend := range []string{"pgvector", vectorindex.Qdrant} {
+		t.Run(backend, func(t *testing.T) { serveFirstMigrationOnly(t, backend) })
+	}
+}
+
+func serveFirstMigrationOnly(t *testing.T, backend string) {
+	dsn := testpg.EmptyDSN(t)
+	// Builds the template under its lock, so that this test does not create the
+	// roles, which all databases share, while another one does.
+	testpg.DSN(t)
+	files, err := migrate.Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := testpg.SQL(t, dsn)
+	if _, err := db.Exec(files[0].Body); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO onemem.schema_migrations (version, checksum) VALUES ($1, $2)`,
+		files[0].Version, files[0].Checksum); err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	t.Setenv("ONEMEM_AUTH_MODE", "embedded")
+	t.Setenv("ONEMEM_CACHE_DIR", t.TempDir())
+	t.Setenv("ONEMEM_DATA_DIR", t.TempDir())
+	t.Setenv("ONEMEM_VECTOR_BACKEND", backend)
+	if backend != "pgvector" {
+		t.Setenv("ONEMEM_VECTOR_URL", "http://127.0.0.1:1")
+	}
+	cfg, err := config.Load(config.Overrides{ListenAddr: addr, DBURL: dsn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, Options{Config: cfg, Policy: policy.Default(), PolicyVersion: "test"})
+	}()
+
+	var ready struct {
+		Checks map[string]string `json:"checks"`
+	}
+	eventually(t, "server answers", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("Serve = %v", err)
+		default:
+		}
+		resp, err := http.Get("http://" + addr + "/readyz")
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode == http.StatusServiceUnavailable && json.NewDecoder(resp.Body).Decode(&ready) == nil
+	})
+	if ready.Checks["schema"] != "stale" {
+		t.Fatalf("checks = %v, want schema: stale", ready.Checks)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve = %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Serve did not stop")
+	}
+}
+
 func TestAnIndexThatIsDownLosesNoChange(t *testing.T) {
 	eachBackend(t, func(c *copyTest) {
 		ctx := context.Background()
@@ -426,6 +551,70 @@ func TestTheCopyRanksLikeTheDatabase(t *testing.T) {
 		c.Logf("%d of %d facts are the same", same, questions*10)
 		if same < questions*10*99/100 {
 			c.Fatalf("only %d of %d facts are the same", same, questions*10)
+		}
+	})
+}
+
+// A dump restored on another PostgreSQL server arrives with the random id, maybe
+// the same database OID, and the collection name of the original in its state.
+func TestACopyOnAnotherClusterKeepsTheCollectionOfTheOriginal(t *testing.T) {
+	eachBackend(t, func(c *copyTest) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		instance, err := c.st.InstanceID(ctx)
+		if err != nil {
+			c.Fatal(err)
+		}
+		meta, err := c.st.IndexMeta(ctx)
+		if err != nil {
+			c.Fatal(err)
+		}
+		prefix := "onemem_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+		// The original has the same random id and OID, in another cluster.
+		var id, oid string
+		if err := c.db.QueryRow(`SELECT m.instance_id::text, d.oid::text FROM index_meta m, pg_database d
+			WHERE m.id = 'default' AND d.datname = current_database()`).Scan(&id, &oid); err != nil {
+			c.Fatal(err)
+		}
+		original := fmt.Sprintf("%s_%s_%s_1_v%d_%d", prefix, strings.ReplaceAll(id, "-", "_"), oid, meta.Version, meta.Dim)
+		drop := func(name string) { c.Cleanup(func() { _ = c.idx.Drop(context.Background(), name) }) }
+		drop(original)
+		if err := c.idx.Create(ctx, original, meta.Dim); err != nil {
+			c.Fatal(err)
+		}
+		owner, err := domain.VectorOwner(c.mine)
+		if err != nil {
+			c.Fatal(err)
+		}
+		if err := c.idx.Upsert(ctx, original, []domain.VectorPoint{{ID: uuid.NewString(), Owner: owner, Vector: axis(0)}}); err != nil {
+			c.Fatal(err)
+		}
+		if err := c.st.SetVectorTarget(ctx, c.idx.Backend(), original); err != nil {
+			c.Fatal(err)
+		}
+
+		variable := map[string]string{vectorindex.Qdrant: "ONEMEM_TEST_QDRANT_URL", vectorindex.Milvus: "ONEMEM_TEST_MILVUS_URL"}
+		s := &server{store: c.st, Options: Options{Config: config.Config{Vectors: config.VectorBackend{
+			Backend: c.idx.Backend(), URL: os.Getenv(variable[c.idx.Backend()]), Prefix: prefix, Timeout: 10 * time.Second,
+		}}}}
+		if err := s.startVectorIndex(ctx, instance); err != nil {
+			c.Fatal(err)
+		}
+		eventually(c.T, "the copy builds its own collection", func() bool { return c.backendInUse() == c.idx.Backend() })
+
+		target, err := c.st.VectorTarget(ctx)
+		if err != nil {
+			c.Fatal(err)
+		}
+		drop(target.Collection)
+		if target.Collection == original {
+			c.Fatalf("the copy uses the collection of the original: %s", original)
+		}
+		if has, err := c.idx.Exists(ctx, original); err != nil || !has {
+			c.Fatalf("the collection of the original is gone: %v, %v", has, err)
+		}
+		if n, err := c.idx.Count(ctx, original); err != nil || n != 1 {
+			c.Fatalf("the original holds %d vectors, %v", n, err)
 		}
 	})
 }

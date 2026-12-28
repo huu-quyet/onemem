@@ -300,6 +300,7 @@ for a prompt. It needs `memory.read`.
 ```
 
 - `scope.tenant_id` and `scope.user_id` are not sent. The server takes them from the credential.
+- `scope.session_id` takes the session UUID or your own session name. A name is mapped to the same session as in `POST /v1/memories`, from `scope.agent_id` or the agent of the token. The `session_id` filter of `GET /v1/recalls` accepts both too.
 - `scope.scope_key` selects a project. It has the form `prj_` followed by 16 lowercase hex characters. Without it, project-scoped facts are not returned. A malformed key is `400`.
 - `kinds` defaults to facts, profile and lessons, plus accepted decisions. `procedure` and `skill` must be asked for. To get proposed decisions as well, name `decision` and check `status` on each item. `habit` returns one summary per kind of entity the user works with. An unknown kind is `400`.
 - `budget_tokens` is capped by the tenant policy. A request can ask for less, never more.
@@ -351,7 +352,7 @@ for a prompt. It needs `memory.read`.
 ```
 
 - Each item has a `kind`. `event` items are stored turns or notes that matched the query. `fact` items are facts extracted from them. `decision` items carry a `status` (`accepted`, `proposed` or `superseded`) and their `event_id`.
-- Facts, stored turns, decisions and lessons are ranked separately and then merged with equal weight, so extracted facts do not push out the turns they came from. Turns of the session in `scope.session_id` rank after those of other sessions.
+- Facts, stored turns, decisions and lessons are ranked separately and then merged with equal weight, so extracted facts do not push out the turns they came from. Turns of the session in `scope.session_id` come after every other item, and fill only the places in `top_k` that are left.
 - When a stored note or turn says exactly what a fact written from it says, only the fact is returned. Its `provenance.event_ids` names the note or turn.
 - A decision that the server extracted from a conversation, and that nobody recorded as a decision, is a fact of kind `event`. Ask for `event` to select it. Asking for `decision` returns only decisions that were recorded as such.
 - `items[].provenance.event_ids` names the events the item came from.
@@ -380,7 +381,7 @@ for a prompt. It needs `memory.read`.
 - Words must all match by default. If nothing matches and the query has several words, the search is retried with any word matching.
 - Sources are full-text search over facts, decisions, lessons and turns, and, when an embedding model is configured, vector search over facts and decisions. Results are merged, checked for validity and de-duplicated.
 - Tenant and user filters are applied before the search, never after.
-- A repeated identical question can return a cached answer. The cache key includes the tenant, the user, the project and the policy version. A cache hit is never shared between users.
+- A repeated identical question can return a cached answer. The cache key includes the tenant, the user, the project and the policy version. A cache hit is never shared between users. When the question names a time, or query rewriting is on, the key also includes the current day.
 - Query rewriting, when enabled, runs only on a cache miss and never delays a hit.
 
 ---
@@ -648,6 +649,7 @@ calls no model.
 - `min_confidence`, `valid_at` and `scope_key` work as in recall. A fact that they hide, or that was replaced or forgotten, does not connect others either.
 - Only facts with a subject and an object connect names. Extraction from conversation stores both. The answer shows links between facts, not between decisions or lessons.
 - At most 50 facts are followed at each step. For a name that hundreds of facts share, the most certain and newest are used.
+- The whole search has 3 seconds. A question that takes longer returns `400 invalid_request`: name fewer things.
 
 ### 5.1.3 `GET /v1/memories` and `GET /v1/overview`
 
@@ -724,6 +726,7 @@ tools over standard input and output. [sdk.md](sdk.md) and
 | `feedback` | Says whether a recall helped | `memory.write` |
 
 - There is no MCP session. Each request stands alone. A write joins the session named by its `session_id` argument, or a session for the current day when you give none.
+- `recall` takes the same `session_id`, and optional `turn_id` and `run_id`. They work as `scope.session_id`, `turn_id` and `run_id` of `POST /v1/recall`. Without `session_id`, the recall names no session.
 - Confirmation is requested from the host as an input request. If the host cannot ask the user, a decision is stored as proposed and a forget stays a preview, and the answer says so.
 - Promotion, deprecation and review of candidates are not offered through MCP.
 

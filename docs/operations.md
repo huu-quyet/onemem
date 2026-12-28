@@ -406,11 +406,28 @@ Milvus of the Compose file stops and restarts when its disk is slow.
   name of the collection it leaves behind, and `onemem vectors status` lists it.
   Delete that collection yourself, because it still holds vectors and forgetting no
   longer reaches it.
+- **Changing the backend, the prefix or the URL.** The server builds a new copy, but
+  the old collection keeps its vectors and forgetting no longer reaches them.
+  - After a change of `ONEMEM_VECTOR_BACKEND` or `ONEMEM_VECTOR_COLLECTION_PREFIX`,
+    `onemem vectors status` lists the old collection as `left behind`, and the server
+    warns about it at every start. Delete it in the old index. Its name stays in the
+    list and in the warning.
+  - After a change of `ONEMEM_VECTOR_URL`, nothing records the old server. Before the
+    change, note the collection that `onemem vectors status` names, and delete it on
+    the old server afterwards. If the new server already holds the old data, there is
+    nothing to delete.
 - **Backups.** Back up PostgreSQL only. Stop the server before you restore the
   database or the index, and start it afterwards, so that it compares the two.
+- **Copies of a database.** A dump restored as another database or on another
+  PostgreSQL server gets its own collection. Its server leaves the collection of the
+  original alone and warns about it. **Do not delete a collection that another server
+  uses.**
 - **Copies of a whole PostgreSQL server.** A staging server made from a snapshot or a
   physical backup would use the same collection as the original. Give it its own
   `ONEMEM_VECTOR_COLLECTION_PREFIX` before its first start.
+- **Moving or upgrading PostgreSQL.** A dump restored on a new server, or a
+  `pg_upgrade`, also changes the collection name. The server builds the new
+  collection. If the old database is gone, delete the `left behind` collection.
 
 ### 7.6 Rotate signing keys and API tokens
 

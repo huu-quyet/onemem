@@ -54,6 +54,9 @@ func (s *Server) handleExplore(w http.ResponseWriter, r *http.Request) {
 	case strings.TrimSpace(req.About) == "":
 		invalid("about is required")
 		return
+	case strings.ContainsRune(req.About, 0): // PostgreSQL text cannot hold it
+		invalid("about must not contain a NUL byte")
+		return
 	case utf8.RuneCountInString(req.About) > domain.MaxWalkAbout:
 		invalid("about must have at most 500 characters: name the people, projects or things")
 		return
@@ -76,7 +79,8 @@ func (s *Server) handleExplore(w http.ResponseWriter, r *http.Request) {
 		About: req.About, Depth: req.Depth, Limit: req.Limit, MinConfidence: req.MinConfidence, ValidAt: req.ValidAt,
 	})
 	if errors.Is(err, domain.ErrTooSlow) {
-		writeError(w, r, http.StatusServiceUnavailable, "unavailable", "this took too long: name fewer things")
+		// Not a 503: clients resend those, and the same question would take as long again.
+		invalid("this took too long: name fewer things")
 		return
 	}
 	if err != nil {

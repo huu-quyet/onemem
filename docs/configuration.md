@@ -43,7 +43,7 @@ the code uses when a variable is unset.
 | `ONEMEM_TENANT_SLUG` | `local` | The tenant that the embedded identity uses. |
 | `ONEMEM_USER_EXTERNAL_REF` | `local` | The user that the embedded identity uses. |
 | `ONEMEM_EMBEDDED_TOKEN` | unset | At least 32 characters. The server then belongs to one application with users of its own: every request needs this token as `Authorization: Bearer`, and `X-OneMem-User` names the user. The Python class `OneMem` sets it. |
-| `ONEMEM_INSTANCE_ID` | unset | A name for this run of the server. Every answer carries it in `X-OneMem-Instance`, and a request that names another one there gets `421 wrong_instance`. The Python class `OneMem` sets it, so that a client does not believe the answers of another program on the same port. A program that takes the port in the moment after a crash can still receive one request; its token is worthless once the server runs again. |
+| `ONEMEM_INSTANCE_ID` | unset | A secret of this run of the server. A request with `X-OneMem-Challenge` is answered with `X-OneMem-Proof`, the HMAC-SHA256 of the challenge in hexadecimal with this value as the key. The value itself is never sent. The Python class `OneMem` makes a new one for every start and asks for the proof on each new connection, before it sends a token or any content. Another program that takes the port of a crashed server therefore gets neither, and calls fail with `hub_unreachable` until the server runs again. |
 | `ONEMEM_ALLOW_INSECURE_EMBEDDED` | unset | Set to `1` to allow a non-loopback address in embedded mode. Use it for tests only. |
 
 In embedded mode the server refuses to start on a non-loopback address.
@@ -140,7 +140,7 @@ says when that is worth it and how to run it.
 | `ONEMEM_VECTOR_BACKEND` | `pgvector` | `pgvector`, `qdrant` or `milvus`. |
 | `ONEMEM_VECTOR_URL` | none | HTTP address of the index, for example `http://127.0.0.1:6333` for Qdrant or `http://127.0.0.1:19530` for Milvus. Required unless the backend is `pgvector`. |
 | `ONEMEM_VECTOR_API_KEY` | unset | Key of Qdrant. For Milvus, an API key or `user:password`. |
-| `ONEMEM_VECTOR_COLLECTION_PREFIX` | `onemem` | Start of the collection name. The rest names the database, so several servers can share one index. A server on a snapshot or physical copy of another's PostgreSQL needs its own prefix. |
+| `ONEMEM_VECTOR_COLLECTION_PREFIX` | `onemem` | Start of the collection name. The rest names the database and its PostgreSQL cluster, so several servers can share one index, also after a dump of one was restored on another server. A server on a snapshot or physical copy of another's PostgreSQL needs its own prefix. After a change, [delete the old collection](operations.md#75-vector-index-in-qdrant-or-milvus). |
 | `ONEMEM_VECTOR_TIMEOUT` | `1s` | Longest wait for one search, up to `30s`. After it, recall answers without vector search over facts. |
 
 ### 2.10 Settings that stop the server
@@ -191,8 +191,9 @@ For a local run, the file is found in this order:
 3. `./onemem.json`, searched upward to the git root or the home directory.
 4. The built-in default.
 
-A server does not read a file at startup. Store a policy for each tenant with
-`onemem policy apply`, as described in section 6.
+A server reads the file once at startup and uses it only for a tenant that has no
+stored policy. Store a policy for each tenant with `onemem policy apply`, as
+described in section 6.
 
 The file is strict JSON. An unknown field is an error. Comments, YAML and TOML
 are not supported. The file does not contain `policy_version`. The loader

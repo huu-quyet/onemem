@@ -136,12 +136,18 @@ class _Bound:
     def recall(self, query: str, *, session_id: str | None = None, **kwargs: Any) -> Any:
         """Recall, mapping a host ``session_id`` to its hub UUID.
 
+        A client made by ``for_user`` sends the name instead: the hub maps it for
+        the user it acts for.
+
         The query is redacted like what is stored: the hub keeps it in the recall
         trace, and a stored ``[redacted:email]`` can only match the same mark.
         """
         query = redact(self.redact_rules, query)
         if session_id and not is_uuid(session_id):
-            session_id = self.session_id(session_id)
+            if self._user:
+                kwargs["agent_id"] = kwargs.get("agent_id") or self.identity.agent_id
+            else:
+                session_id = self.session_id(session_id)
         return super().recall(query, session_id=session_id, **kwargs)  # type: ignore[misc]
 
     def _twin(self, kind: Any) -> Any:
