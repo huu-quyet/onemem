@@ -66,33 +66,35 @@ func TestParseTimeRangeIgnoresNonTemporalText(t *testing.T) {
 
 // Some zones move the clock at midnight, so a day can start at 01:00.
 func TestWindowsWhereTheClockSkipsOrRepeatsMidnight(t *testing.T) {
-	utc := func(m time.Month, d, h int) time.Time { return time.Date(2026, m, d, h, 0, 0, 0, time.UTC) }
+	// A past year: a later release of the time zone database can still change
+	// the clocks of a year that is not over.
+	utc := func(m time.Month, d, h int) time.Time { return time.Date(2025, m, d, h, 0, 0, 0, time.UTC) }
 	for _, c := range []struct {
 		zone, query string
 		month       time.Month
 		today       int
 		start, end  time.Time
 	}{
-		// Chile skips 00:00 to 01:00 on 6 September, from UTC-4 to UTC-3.
-		{"America/Santiago", "today", 9, 6, utc(9, 6, 4), utc(9, 7, 3)},
-		{"America/Santiago", "yesterday", 9, 7, utc(9, 6, 4), utc(9, 7, 3)},
-		{"America/Santiago", "yesterday", 9, 6, utc(9, 5, 4), utc(9, 6, 4)},
-		{"America/Santiago", "3 days ago", 9, 9, utc(9, 6, 4), utc(9, 7, 3)},
-		{"America/Santiago", "last week", 9, 9, utc(8, 31, 4), utc(9, 7, 3)},
+		// Chile skips 00:00 to 01:00 on 7 September, from UTC-4 to UTC-3.
+		{"America/Santiago", "today", 9, 7, utc(9, 7, 4), utc(9, 8, 3)},
+		{"America/Santiago", "yesterday", 9, 8, utc(9, 7, 4), utc(9, 8, 3)},
+		{"America/Santiago", "yesterday", 9, 7, utc(9, 6, 4), utc(9, 7, 4)},
+		{"America/Santiago", "3 days ago", 9, 10, utc(9, 7, 4), utc(9, 8, 3)},
+		{"America/Santiago", "last week", 9, 10, utc(9, 1, 4), utc(9, 8, 3)},
 		{"America/Santiago", "this month", 9, 20, utc(9, 1, 4), utc(10, 1, 3)},
-		// Cuba skips the same hour on 8 March, from UTC-5 to UTC-4.
-		{"America/Havana", "today", 3, 8, utc(3, 8, 5), utc(3, 9, 4)},
-		{"America/Havana", "yesterday", 3, 9, utc(3, 8, 5), utc(3, 9, 4)},
-		{"America/Havana", "yesterday", 3, 8, utc(3, 7, 5), utc(3, 8, 5)},
-		// On 1 November Cuba has 00:00 twice; the day starts at the first.
-		{"America/Havana", "today", 11, 1, utc(11, 1, 4), utc(11, 2, 5)},
-		{"America/Havana", "yesterday", 11, 2, utc(11, 1, 4), utc(11, 2, 5)},
+		// Cuba skips the same hour on 9 March, from UTC-5 to UTC-4.
+		{"America/Havana", "today", 3, 9, utc(3, 9, 5), utc(3, 10, 4)},
+		{"America/Havana", "yesterday", 3, 10, utc(3, 9, 5), utc(3, 10, 4)},
+		{"America/Havana", "yesterday", 3, 9, utc(3, 8, 5), utc(3, 9, 5)},
+		// On 2 November Cuba has 00:00 twice; the day starts at the first.
+		{"America/Havana", "today", 11, 2, utc(11, 2, 4), utc(11, 3, 5)},
+		{"America/Havana", "yesterday", 11, 3, utc(11, 2, 4), utc(11, 3, 5)},
 	} {
 		loc, err := time.LoadLocation(c.zone)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, ok := ParseTimeRange(c.query, time.Date(2026, c.month, c.today, 12, 0, 0, 0, loc))
+		got, ok := ParseTimeRange(c.query, time.Date(2025, c.month, c.today, 12, 0, 0, 0, loc))
 		if !ok || !got.Start.Equal(c.start) || !got.End.Equal(c.end) {
 			t.Errorf("%s, %q on %d/%d: [%s, %s), want [%s, %s)", c.zone, c.query, c.today, c.month, got.Start.UTC(), got.End.UTC(), c.start, c.end)
 		}
